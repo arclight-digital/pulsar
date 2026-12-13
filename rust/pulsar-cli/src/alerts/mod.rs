@@ -637,6 +637,9 @@ pub fn agent_notify(args: &[String]) -> ! {
     }
     let bell: &[u8] = if event.is_empty() { b"bell" } else { &event };
     atmux_quiet(&[o("set-option"), o("-t"), os(&win(t)), o("@pulsar-alert"), os(bell)]);
+    if agent == b"agy" {
+        atmux_quiet(&[o("set-option"), o("-u"), o("-t"), os(&win(t)), o("@pulsar-agy-idle")]);
+    }
     // Codex says nothing when a turn starts (nor agy in a sandbox, which has
     // no tmux for its PreInvocation hook), so their "waiting" holds while the
     // screen stays the one the turn ended on (alert_now): taken a second on,

@@ -166,6 +166,9 @@ pub(super) fn agent_mail_taken(n: &[u8]) -> bool {
     msg_mark_delivered(n, &ids);
     agent_mail_render(n);
     atmux_quiet(&[o("set-option"), o("-u"), o("-t"), os(&win(n)), o("@pulsar-alert")]);
+    if session_val(n, "agent") == b"agy" {
+        atmux_quiet(&[o("set-option"), o("-u"), o("-t"), os(&win(n)), o("@pulsar-agy-idle")]);
+    }
     true
 }
 
@@ -207,7 +210,8 @@ pub(super) fn agent_deliver(to: &[u8]) -> bool {
     if session_val(to, "sandbox") == b"on" {
         return false;
     }
-    if !deliverable_agent(&session_val(to, "agent")) {
+    let agent = session_val(to, "agent");
+    if !deliverable_agent(&agent) {
         return false;
     }
     let t = win(to);
@@ -241,7 +245,10 @@ pub(super) fn agent_deliver(to: &[u8]) -> bool {
     run::status(&mut atmux(&[o("send-keys"), o("-t"), os(&t), o("Enter")]));
     let ids: Vec<B> = prog::ids(&pending).into_iter().map(String::into_bytes).collect();
     msg_mark_delivered(to, &ids);
-    // it has something to do now: not waiting any more
+    // it has something to do now: not waiting or idle between turns
     atmux_quiet(&[o("set-option"), o("-u"), o("-t"), os(&t), o("@pulsar-alert")]);
+    if agent == b"agy" {
+        atmux_quiet(&[o("set-option"), o("-u"), o("-t"), os(&t), o("@pulsar-agy-idle")]);
+    }
     true
 }

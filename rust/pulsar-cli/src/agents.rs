@@ -770,12 +770,15 @@ pub fn codex_turn_notify() -> Vec<String> {
     vec!["-c".into(), format!("notify=['sh','-c','{AGENT_TURN}{AGENT_BELL}']")]
 }
 
-/// agy's Stop hook: at a real turn end in a Pulsar session, mail from other
-/// sessions as agy's own "keep going", then the turn's mark and the bell.
-const AGY_STOP: &str = r#"p=$(cat); case "$p" in *"\"fullyIdle\":false"*|*"\"fullyIdle\": false"*) printf '{"decision":"stop"}\n'; exit 0 ;; esac; [ -n "${PULSAR_TTY}${PULSAR_SANDBOX}" ] || { printf '{"decision":"stop"}\n'; exit 0; }; m="${PULSAR_SESSION_RECORD%.session}.mail"; if [ -n "${PULSAR_SESSION_RECORD:-}" ] && [ -f "$m" ] && mv -f "$m" "$m.taken" 2>/dev/null; then head -n 1 "$m.taken"; else printf '{"decision":"stop"}\n'; fi; "#;
+/// agy's Stop hook: at a turn end in a Pulsar session, deliver queued mail
+/// as agy's own "keep going" (even while background tasks keep fullyIdle
+/// false). When nothing waits and fullyIdle is false, mark the session idle
+/// at its prompt for Automatic delivery without ringing the waiting bell;
+/// when fullyIdle is true, write the turn mark and ring.
+const AGY_STOP: &str = r#"p=$(cat); [ -n "${PULSAR_TTY}${PULSAR_SANDBOX}" ] || { printf '{"decision":"stop"}\n'; exit 0; }; m="${PULSAR_SESSION_RECORD%.session}.mail"; if [ -n "${PULSAR_SESSION_RECORD:-}" ] && [ -f "$m" ] && mv -f "$m" "$m.taken" 2>/dev/null; then head -n 1 "$m.taken"; printf "\a" > "${PULSAR_TTY:-/dev/tty}" 2>/dev/null; exit 0; fi; case "$p" in *"\"fullyIdle\":false"*|*"\"fullyIdle\": false"*) if [ -n "${TMUX:-}" ] && [ -n "${PULSAR_SESSION_RECORD:-}" ]; then n=${PULSAR_SESSION_RECORD##*/}; tmux set-option -t "=${n%.session}:" @pulsar-agy-idle 1 2>/dev/null; fi; printf '{"decision":"stop"}\n'; exit 0 ;; esac; printf '{"decision":"stop"}\n'; "#;
 /// agy's PreInvocation hook: a turn is under way, so the session no longer
-/// waits for you.
-const AGY_START: &str = r#"cat > /dev/null; printf '{}\n'; [ -n "${TMUX:-}" ] && [ -n "${PULSAR_SESSION_RECORD:-}" ] || exit 0; n=${PULSAR_SESSION_RECORD##*/}; tmux set-option -u -t "=${n%.session}:" @pulsar-alert 2>/dev/null; exit 0"#;
+/// waits for you or sits idle between turns.
+const AGY_START: &str = r#"cat > /dev/null; printf '{}\n'; [ -n "${TMUX:-}" ] && [ -n "${PULSAR_SESSION_RECORD:-}" ] || exit 0; n=${PULSAR_SESSION_RECORD##*/}; tmux set-option -u -t "=${n%.session}:" @pulsar-alert 2>/dev/null; tmux set-option -u -t "=${n%.session}:" @pulsar-agy-idle 2>/dev/null; exit 0"#;
 
 /// Pulsar's entry in agy's hooks.json (its --settings can't add one),
 /// beside the user's, named pulsar. Added when an agy session starts.

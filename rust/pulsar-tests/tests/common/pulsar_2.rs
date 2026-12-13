@@ -592,8 +592,8 @@ case "$cmd" in
         echo "$c" > "${TMUX_LIVE}/.clock"; echo "$c" > "${TMUX_LIVE}/.${t}.attached"
         echo "attached ${t}" ;;
     set-hook) ;;
-    set-option)   # @pulsar-alert only (its screen, sizes: not kept here)
-        case "$*" in *@pulsar-alert-screen*|*window-size*) exit 0 ;; esac
+    set-option)   # @pulsar-alert only (its screen, agy-idle, sizes: not kept here)
+        case "$*" in *@pulsar-alert-screen*|*@pulsar-agy-idle*|*window-size*) exit 0 ;; esac
         t=$(target "$@"); t=${t%:}; [ -e "${TMUX_LIVE}/${t}" ] || exit 1; printf '%s\n' "${@: -2}" > "${TMUX_LIVE}/.${t}.opt" ;;
     show-options)   # -v -t <session> @pulsar-alert: what set-option kept
         t=$(target "$@"); t=${t#=}; t=${t%:}
