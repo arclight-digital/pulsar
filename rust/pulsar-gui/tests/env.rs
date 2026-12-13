@@ -221,7 +221,7 @@ fn what_waits_on_you_the_sidebars_line_is_short_a_folded_group_and_a_row_show_me
     assert_eq!(stopped_title(&v(&format!(r#"{{"last_active": {}}}"#, 1000 - 3 * 3600)), 1000), "Stopped 3 h ago");
     assert_eq!(
         stopped_text(&v(r#"{"agent": "claude", "staged": 2}"#)),
-        "Continue starts the agent again where it left off.\n2 messages from other sessions wait for you in the Inbox.\nWhat it changed is in Changes, and History can take the files back (Ctrl+Shift+D)."
+        "Continue starts the agent again where it left off.\n2 messages from other sessions wait for you in the Inbox.\nSee its edits in Changes, or roll files back from History (Ctrl+Shift+D)."
     );
     assert!(stopped_text(&v(r#"{"agent": "codex", "dir": "/p"}"#))
         .contains("Continue starts the agent on this folder's latest conversation, which may be another session's."));
@@ -267,7 +267,7 @@ fn settings_agents_page_a_sessions_line_its_details_and_waiting_ones_first() {
 #[test]
 fn settings_forget_says_a_conversation_is_lost_only_for_claude_code_the_one_agent_start_resumes() {
     let _g = env();
-    assert_eq!(forget_body(&v(r#"{"name": "a", "agent": "claude"}"#)), "Start can no longer bring its conversation back, and its undo snapshots are deleted.");
+    assert_eq!(forget_body(&v(r#"{"name": "a", "agent": "claude"}"#)), "Its conversation can no longer be resumed, and its undo snapshots are deleted.");
     assert_eq!(forget_body(&v(r#"{"name": "b", "agent": "codex"}"#)), "Its undo snapshots are deleted.");
     assert_eq!(forget_body(&v(r#"{"name": "c", "agent": null}"#)), "Its undo snapshots are deleted.");
     assert_eq!(
@@ -285,10 +285,10 @@ fn settings_forget_says_when_the_worktree_or_the_undo_snapshots_stayed_behind() 
     let proj = "/home/u/code/proj";
     assert_eq!(forget_left(Some(&v(&format!(r#"{{"name": "fix", "dir": "{proj}/.worktrees/fix", "worktree": "removed", "snapshots": "deleted"}}"#)))), None);
     let (h, b) = forget_left(Some(&v(&format!(r#"{{"name": "dirty", "dir": "{proj}/.worktrees/dirty", "worktree": "kept", "snapshots": "deleted"}}"#)))).unwrap();
-    let want = format!("Worktree kept|dirty is forgotten. Its worktree ~/code/proj/.worktrees/dirty is still there: {} won't remove a worktree with uncommitted changes. In a terminal, {} worktree remove {proj}/.worktrees/dirty says why.", "git", "git");
+    let want = format!("Worktree kept|Removed dirty. Its worktree ~/code/proj/.worktrees/dirty was kept because it has uncommitted changes. Run {} worktree remove {proj}/.worktrees/dirty in a terminal to see why.", "git");
     assert_eq!(format!("{h}|{b}"), want);
     let (h, b) = forget_left(Some(&v(r#"{"name": "side", "snapshots": "left", "worktree": "none", "dir": "/gone/sub"}"#))).unwrap();
-    let want = format!("Undo snapshots kept|side is forgotten. /gone/sub is gone, so its undo snapshots couldn't be deleted. If it was in a {} repository, {} for-each-ref refs/pulsar/undo/side/ there lists them.", "git", "git");
+    let want = format!("Undo snapshots kept|Removed side. /gone/sub is gone, so its undo snapshots couldn't be deleted. If it was in a {} repository, {} for-each-ref refs/pulsar/undo/side/ there lists them.", "git", "git");
     assert_eq!(format!("{h}|{b}"), want);
 }
 

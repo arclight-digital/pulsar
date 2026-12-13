@@ -99,7 +99,7 @@ fn main() {
         say("scx.service is skipped by design; the machine is running stock EEVDF");
         std::process::exit(0);
     }
-    say(&format!("scx.service is enabled but sched_ext is '{state}' -- running stock EEVDF"));
+    say(&format!("scx.service is enabled but sched_ext is '{state}'; running stock EEVDF"));
     run("systemctl", &["status", "scx.service", "--no-pager", "--lines=10"], false);
     std::process::exit(1);
 }

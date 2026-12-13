@@ -90,7 +90,11 @@ pub fn restart_heading(n: usize) -> String {
 
 pub fn restart_body(restart: &[App], manual: &[App]) -> String {
     let names = restart.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ");
-    let mut body = format!("{names} will quit and reopen. Apps with unsaved work will ask first.");
+    let mut body = if restart.len() == 1 {
+        format!("{names} will quit and reopen. If it has unsaved work, it will ask first.")
+    } else {
+        format!("These apps will quit and reopen: {names}. Apps with unsaved work will ask first.")
+    };
     if !manual.is_empty() {
         let m = manual.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ");
         body.push_str(&format!("\n\nReopen these yourself: {m}."));
@@ -201,11 +205,11 @@ mod tests {
         assert_eq!(restart_heading(2), "Restart 2 open apps to apply the theme?");
         assert_eq!(
             restart_body(&[te.clone(), na.clone()], &[]),
-            "Text Editor, Files will quit and reopen. Apps with unsaved work will ask first."
+            "These apps will quit and reopen: Text Editor, Files. Apps with unsaved work will ask first."
         );
         assert_eq!(
             restart_body(std::slice::from_ref(&te), &[notes.clone(), na.clone()]),
-            "Text Editor will quit and reopen. Apps with unsaved work will ask first.\n\nReopen these yourself: Notes, Files."
+            "Text Editor will quit and reopen. If it has unsaved work, it will ask first.\n\nReopen these yourself: Notes, Files."
         );
         assert_eq!(ids(&[te, na]), ["org.gnome.TextEditor", "org.gnome.Nautilus"]);
     }

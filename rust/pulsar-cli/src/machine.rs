@@ -1777,7 +1777,7 @@ impl M {
         // pulsar machine shell
         if !matches!(w(3), "sessions" | "attach" | "diff" | "undo" | "inbox" | "stage" | "sizes" | "read" | "usage") {
             die(&format!(
-                "machine exec runs the agent commands the Agents app uses there (sessions, attach, diff, undo, inbox, stage, sizes, read, usage); for anything else: pulsar machine shell {n}"
+                "machine exec runs the agent and job commands the Agents app uses there (agent: sessions, attach, diff, undo, inbox, stage, sizes, read, usage; job: wait, log, list, stop). For anything else: pulsar machine shell {n}"
             ));
         }
         let t = self.target_or_die(&n);

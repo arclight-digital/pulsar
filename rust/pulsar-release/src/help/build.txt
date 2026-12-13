@@ -1,14 +1,13 @@
-Build Pulsar. The same way, everywhere.
+Build Pulsar the same way everywhere.
 
 This used to be a convenience wrapper for local testing while CI carried the
 real pipeline inline, and the two drifted in ways that mattered: CI stamped a
 version and rendered wallpapers, this did not; CI rechunked and verified,
-this had no path to either. The rechunk half was where every recent bug
-lived, and it was the half with no local path -- so each question cost a
-30-minute CI round trip, and during a GitHub Actions incident could not be
-asked at all.
+this had no path to either. The rechunk step was where most recent bugs
+occurred, and it had no local path, so every test cost a 30-minute CI round
+trip and could not run during a GitHub Actions outage.
 
-So the pipeline lives here now and CI calls it. A build on a workstation, on
+The pipeline is kept here now and CI calls it. A build on a workstation, on
 a build host, and on a runner run the same code; what differs is only which
 flags get passed and which credentials exist.
 
@@ -43,9 +42,9 @@ Options:
                       gitignored PNGs, so skipping means the image ships
                       without them; themes then use the brand pair)
   --no-floating-tags  push the version tag ONLY: :latest and :<fedora> in the
-                      REGISTRY stay where they are. What a manual build wants
-                      -- a debugging image that moves :latest is what every
-                      user pulls on their next bootc upgrade. Note this
+                      REGISTRY stay where they are. Useful for manual builds,
+                      because a debugging image that moves :latest is what
+                      every user pulls on their next bootc upgrade. Note this
                       governs the registry alone; the local podman tags below
                       still move, because the rechunk, the SBOM scan and the
                       manifest extraction all read :<fedora> out of local
@@ -56,8 +55,8 @@ Options:
                       --version left in --work. For the boot gate: the
                       build pushes version tags and stops, a VM boots them,
                       and this runs once they pass. Refuses unless each
-                      layout still holds --version and its manifest is the
-                      digest that run pushed -- the one that was gated.
+                      layout still holds --version and its manifest matches
+                      the digest that run pushed (the one that was gated).
   --allow-existing-version
                       publish a version tag the guard would not clear. The
                       push refuses by default, because that tag is the one
@@ -65,15 +64,15 @@ Options:
                       this flag, both human-initiated and neither of them
                       the nightly: a deliberate replacement, and the FIRST
                       push of a brand-new image name, which ghcr.io reports
-                      as 403 rather than 404 -- indistinguishable from a
+                      as 403 rather than 404, indistinguishable from a
                       credential that has gone stale.
 
-The nvidia variant no longer needs root or a local key: the signing key
-lives on the signer host and this only needs a token. See
+The nvidia variant no longer needs root or a local key: the signing key is
+kept on the signer host and this only needs a token. See
 scripts/sign-file-oracle.
 
-Exit 0 every variant asked for shipped. Exit 4, with --variant all only:
-vanilla shipped and nvidia is HELD BACK -- its build, rechunk, checks or
+Exit 0 when every requested variant ships. Exit 4 (with --variant all only)
+when vanilla ships and nvidia is HELD BACK: its build, rechunk, checks, or
 push failed, the reason is in ${WORK}/nvidia-held, and there is no
-${WORK}/digest-nvidia. Exit 2 is a usage or configuration error, anything
-else a failure that shipped nothing worth having.
+${WORK}/digest-nvidia. Exit 2 is a usage or configuration error; anything else
+is a failure that shipped nothing.

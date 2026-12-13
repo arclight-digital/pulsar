@@ -667,7 +667,7 @@ impl Installer {
             .use_markup(false)
             .title("Encrypt the disk")
             .active(true)
-            .subtitle("Recommended: protects your files if the computer is lost or stolen")
+            .subtitle("Protects your files if the computer is lost or stolen (recommended)")
             .build();
         self.st.borrow_mut().encrypt_row = Some(switch.clone());
         let choice = gtk::ListBox::builder()
@@ -696,7 +696,7 @@ impl Installer {
         let keymap = console_keymap(&layout, &variant, Path::new(KBD_MAP))?;
         self.st.borrow_mut().keymap = Some(keymap);
         let kbd = label(
-            &format!("Keyboard layout: {}.", layout_name(&layout, &variant, Path::new(XKB_RULES))),
+            &format!("Keyboard layout: {}", layout_name(&layout, &variant, Path::new(XKB_RULES))),
             &["in-note"],
         );
         let nxt = gtk::Button::builder()

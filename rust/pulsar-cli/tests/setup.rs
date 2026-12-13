@@ -320,14 +320,14 @@ fn setup_help_lists_the_recipes_and_a_recipes_help_runs_nothing() {
     let r = t.run(&["setup", "devbox", "--help"]);
     assert_eq!((r.status, r.out.as_str()), (0, "pulsar setup devbox      create the default distrobox, pulsar-dev\n"));
     assert!(!t.p("distrobox").exists());
-    // every line whose first word is the recipe
+    // the recipe's line and its indented continuation lines
     let r = t.run(&["setup", "gamemode", "-h"]);
     assert_eq!(
         r.out,
-        "pulsar setup gamemode    add every human account (uid 1000 and up, with a login shell) to the\npulsar setup gamemode group, for renice (root)\n"
+        "pulsar setup gamemode    add every human account (uid 1000 and up, with a login shell) to the\n                         gamemode group, for renice (root)\n"
     );
     let r = t.run(&["setup", "older", "--help"]);
-    assert_eq!((r.status, r.out.as_str()), (0, "pulsar setup older Steam setup at the copies in the image and removes the ones Pulsar put in\n"));
+    assert_eq!((r.status, r.err.as_str()), (1, "pulsar: unknown recipe: older (see: pulsar setup --help)\n"));
     assert_eq!(t.run(&["setup", "quadlet", "--help"]).status, 0);
     let r = t.run(&["setup", "quadlet"]);
     assert_eq!((r.status, r.err.as_str()), (1, "pulsar: no quadlet template at /usr/share/pulsar/templates/example.container\n"));

@@ -1,16 +1,16 @@
 ---
 name: pulsar-theme
-description: Make, tune or share a desktop theme on Pulsar, which recolors GNOME, GTK apps, the terminal, the editor, the top bar and the wallpaper in one step. Use when the user asks for a new theme, a theme "like" something (a scheme, a photo, a brand, a mood), a tweak to a color, or to fix a theme's contrast.
+description: Make, tune, or share a desktop theme on Pulsar, which recolors GNOME Shell, GTK apps, the terminal, the editor, and the wallpaper in one step. Use when the user asks for a new theme, a theme "like" something (a scheme, a photo, a brand, a mood), a color tweak, or a contrast fix.
 ---
 
 # Pulsar themes
 
 A Pulsar theme is one folder with a `theme.toml` in it. `pulsar theme set
 <slug>` applies it to the whole desktop at once, and `pulsar theme revert`
-takes it all back. Your themes go in `~/.local/share/pulsar/themes/<slug>/`;
-the ones that ship are in `/usr/share/pulsar/themes/` and are good examples
+takes it all back. Custom themes go in `~/.local/share/pulsar/themes/<slug>/`;
+the ones that ship are in `/usr/share/pulsar/themes/` and work as examples
 (`nord/theme.toml` is a complete one). Never edit those: copy one into the
-user's folder under a new slug.
+user's theme folder under a new slug.
 
 Everything here runs as the user. None of it needs `sudo`.
 

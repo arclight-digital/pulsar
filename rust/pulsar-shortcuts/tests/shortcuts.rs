@@ -193,8 +193,8 @@ fn shortcuts_a_free_chord_is_bound_and_named_once_a_taken_one_is_left_alone() {
     // the notification names only what was bound
     assert_eq!(
         t.log(),
-        "--app-name=Pulsar\n--icon=input-keyboard-symbolic\nNew keyboard shortcuts\nSuper+Space: Open Pulsar Commands\n\
-         Change them in Settings > Keyboard > View and Customize Shortcuts.\n\n"
+        "--app-name=Pulsar\n--icon=input-keyboard-symbolic\nNew keyboard shortcut\nSuper+Space: Open Pulsar Commands\n\
+         Change it in Settings > Keyboard > View and Customize Shortcuts.\n\n"
     );
     assert_eq!(
         r.stdout,
@@ -403,14 +403,14 @@ fn a_failing_gsettings_is_said_not_recorded_and_tried_again() {
         format!("pulsar-shortcuts: pulsar-screen-text: gsettings set {MK}.custom-keybinding:{P}/pulsar-screen-text/ name 'Copy text from the screen': boom\n")
     );
     assert_eq!(t.state().unwrap(), "pulsar-menu\tbound to <Super>space, taken from org.gnome.desktop.wm.keybindings switch-input-source\n");
-    assert!(t.log().contains("Super+Space: Open Pulsar Commands (it was the shortcut for switching keyboard layouts, and this account has one layout)\nChange them"), "{}", t.log());
+    assert!(t.log().contains("Super+Space: Open Pulsar Commands (it was the shortcut for switching keyboard layouts, and this account has one layout)\nChange it"), "{}", t.log());
     // next login: only what failed is tried, and bound
     std::fs::write(t.p("notify.log"), b"").unwrap();
     let r = t.run(&[]);
     assert_eq!(r.status, 0, "{}", r.stderr);
     assert_eq!(r.stdout, "pulsar-shortcuts: pulsar-screen-text: bound to <Super>Print\n");
     assert_eq!(t.state().unwrap(), "pulsar-menu\tbound to <Super>space, taken from org.gnome.desktop.wm.keybindings switch-input-source\npulsar-screen-text\tbound to <Super>Print\n");
-    assert!(t.log().contains("New keyboard shortcuts\nSuper+Print: Copy text from the screen\n"), "{}", t.log());
+    assert!(t.log().contains("New keyboard shortcut\nSuper+Print: Copy text from the screen\n"), "{}", t.log());
 }
 
 #[test]

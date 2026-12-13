@@ -485,7 +485,7 @@ pub fn hook() -> Result<i32, Failed> {
         {
             errors.push(format!("{shown}: force-push is not allowed from the sandbox"));
         } else if policy == "branches" && !default.is_empty() && r[..] == *format!("refs/heads/{default}").as_bytes() {
-            errors.push(format!("{shown}: this project only allows pushing to other branches (push = branches)"));
+            errors.push(format!("{shown}: pushing to {default} is not allowed from the sandbox (push = branches)"));
         } else {
             refspecs.push([&new[..], b":", &r[..]].concat());
         }

@@ -819,7 +819,7 @@ impl Night {
     fn finish_night(&self) -> R {
         let publish = run::var_or("PULSAR_PUBLISH", "yes");
         if publish == "no" {
-            run::say("PULSAR_PUBLISH=no -- images pushed, nothing described");
+            run::say("PULSAR_PUBLISH=no: images pushed, nothing described");
         } else {
             let mut describe = self.cmd(self.repo.join("scripts/publish.sh"));
             describe.args(["--version", &self.version, "--image", &self.image, "--image-nvidia", &self.image_nvidia]);
@@ -867,7 +867,7 @@ impl Night {
         if !gate() {
             let mut what = format!("{} ok in {elapsed}s", self.version);
             if !self.nvidia_held.is_empty() {
-                what.push_str(&format!(" -- nvidia held back: {}", self.nvidia_held));
+                what.push_str(&format!("; nvidia held back: {}", self.nvidia_held));
             }
             self.ping_healthcheck(&what);
         }
@@ -880,12 +880,12 @@ impl Night {
         let url = run::var("PULSAR_HEALTHCHECK_URL");
         if self.channel == "manual" {
             run::say(
-                "manual build: healthcheck not pinged -- it watches the timer, and a ping from here would hide a scheduled run that did not happen.",
+                "manual build: healthcheck not pinged (it watches the timer, and a ping from here would hide a missed scheduled run).",
             );
         } else if !url.is_empty() {
             let mut what = what.to_string();
             if !self.preflight_warnings.is_empty() {
-                what.push_str(&format!(" -- WARNING: {}", self.preflight_warnings));
+                what.push_str(&format!("; WARNING: {}", self.preflight_warnings));
             }
             let mut ping = self.cmd("curl");
             ping.args(["-fsS", "--max-time", "20", "--retry", "3", "--data-binary", &what, &url]).stdout(Stdio::null());
@@ -893,7 +893,7 @@ impl Night {
                 run::say("WARNING: healthcheck ping failed; the run itself succeeded");
             }
         } else {
-            run::say("NOTE: PULSAR_HEALTHCHECK_URL unset -- nothing is watching this timer.");
+            run::say("NOTE: PULSAR_HEALTHCHECK_URL unset; nothing is watching this timer.");
         }
     }
 }

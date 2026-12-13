@@ -102,7 +102,7 @@ pub fn main(_args: &[String]) -> R {
     if !has_rsvg(&formats) {
         return fail(
             1,
-            "needs an ImageMagick built against librsvg -- its own MSVG renderer ignores <filter>, which silently drops the marks' glow",
+            "needs an ImageMagick built against librsvg (its own MSVG renderer ignores <filter>, which silently drops the marks' glow)",
         );
     }
     for f in [

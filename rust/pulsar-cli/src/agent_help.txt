@@ -36,7 +36,7 @@ usage: pulsar agent                  the guide, installed agents, guard state
                                      --prompt: a new session's first message
                                      (when an agent session starts it: staged
                                      under Human-Driven delivery, sent and
-                                     labelled under Automatic).
+                                     labeled under Automatic).
                                      When it waits for you in a session you are not
                                      looking at, a notification offers to open it.
                                      --worktree: its own git worktree and branch,
@@ -45,7 +45,7 @@ usage: pulsar agent                  the guide, installed agents, guard state
                                      what that session's screen shows, scrollback
                                      included (default 80 lines)
        pulsar agent send <session> [--from <session>] [--reply-to <id>] <text>
-                                     a message for that session, labelled; logged
+                                     a message for that session, labeled; logged
                                      and capped. Human-Driven delivery: it waits
                                      until you paste it in from the Agents app or
                                      tell the agent to read its inbox. Automatic:

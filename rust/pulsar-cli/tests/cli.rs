@@ -631,7 +631,7 @@ fn changelog_says_when_nvidia_was_held_back() {
     assert_eq!(r.status, 0, "{}", r.all());
     assert_eq!(
         r.out,
-        "0 upgraded · 0 added · 0 removed\ngenerated 2026-11-12T03:00:00Z\nnvidia held back: the nvidia image did not build; nvidia machines stay on the build before\n\n"
+        "0 upgraded · 0 added · 0 removed\ngenerated 2026-11-12T03:00:00Z\nNVIDIA held back: the nvidia image did not build; NVIDIA machines stay on the previous build\n\n"
     );
     // --json is the document as served
     let r = t.run(&["changelog", "--json"]);
@@ -1327,7 +1327,7 @@ fn machine_exec_only_pulsar_agent_on_the_far_side_words_passed_through_as_writte
     t.unset("PULSAR_AGENT_VIEW_WHEEL");
     t.unset("PULSAR_AGENT_VIEW");
     t.unset("PULSAR_AGENT_VIEW_TAG");
-    let not_app = "pulsar: machine exec runs the agent commands the Agents app uses there (sessions, attach, diff, undo, inbox, stage, sizes, read, usage); for anything else: pulsar machine shell a\n";
+    let not_app = "pulsar: machine exec runs the agent and job commands the Agents app uses there (agent: sessions, attach, diff, undo, inbox, stage, sizes, read, usage; job: wait, log, list, stop). For anything else: pulsar machine shell a\n";
     let usage = format!("pulsar: {MACHINE_USAGE}\n");
     for (bad, err) in [
         (vec!["--", "sh", "-c", "id"], usage.as_str()),

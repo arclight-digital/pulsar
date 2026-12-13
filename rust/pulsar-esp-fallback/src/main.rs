@@ -33,8 +33,8 @@ firmware reset, a BIOS update). On a disk Pulsar shares with Windows, that
 file is Windows' and stays Windows': the installer puts it back after
 installing (and saves a copy under /boot/pulsar/esp-fallback), and this,
 run after every bootloader update, puts it back again whenever bootupd has
-replaced it with Pulsar's shim -- which it does at each shim update, from
-its own records. If Windows has written a new one itself, that is Windows'
+replaced it with Pulsar's shim (which it does at each shim update, from
+its own records). If Windows has written a new one itself, that is Windows'
 own change: it becomes the saved copy and is left alone.
 
     pulsar-esp-fallback check ESP_DIR SAVED_DIR SHIM...

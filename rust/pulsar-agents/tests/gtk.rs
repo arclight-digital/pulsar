@@ -217,7 +217,7 @@ fn commenting_on_a_diff_line_the_footer_names_the_cursors_line_a_right_click_or_
     );
     rail.buffer.place_cursor(&rail.buffer.iter_at_line(0).unwrap());
     assert_eq!(rail.line_label.label(), "");
-    assert_eq!(rail.comment_button.tooltip_text().as_deref(), Some("Comment: click a changed line first"));
+    assert_eq!(rail.comment_button.tooltip_text().as_deref(), Some("Click a changed line to comment"));
     assert_eq!([rail.comment_on_line(0), rail.comment_on_line(2), rail.comment_on_line(3)], [false, false, true]);
     assert!(rail.comment_on_line(5));
     assert!(rail.comment_pop.is_visible());

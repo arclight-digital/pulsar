@@ -60,7 +60,7 @@ fn forget_says_a_conversation_is_lost_only_for_claude_code() {
     let body = |s: &str| settings::session_view("n", &j(s), 0).info.forget_dialog().1;
     assert_eq!(
         body(r#"{"name": "a", "agent": "claude"}"#),
-        "Start can no longer bring its conversation back, and its undo snapshots are deleted."
+        "Its conversation can no longer be resumed, and its undo snapshots are deleted."
     );
     assert_eq!(body(r#"{"name": "b", "agent": "codex"}"#), "Its undo snapshots are deleted.");
     assert_eq!(body(r#"{"name": "c", "agent": null}"#), "Its undo snapshots are deleted.");
@@ -86,13 +86,13 @@ fn forget_says_when_the_worktree_or_the_undo_snapshots_stayed_behind() {
     .unwrap();
     assert_eq!(
         format!("{head}|{body}"),
-        format!("Worktree kept|dirty is forgotten. Its worktree ~/code/proj/.worktrees/dirty is still there: git won't remove a worktree with uncommitted changes. In a terminal, git worktree remove {proj}/.worktrees/dirty says why.")
+        format!("Worktree kept|Removed dirty. Its worktree ~/code/proj/.worktrees/dirty was kept because it has uncommitted changes. Run git worktree remove {proj}/.worktrees/dirty in a terminal to see why.")
     );
     let (head, body) =
         settings::forget_done("removing\n{\"name\": \"side\", \"snapshots\": \"left\", \"worktree\": \"none\", \"dir\": \"/gone/sub\"}").unwrap();
     assert_eq!(
         format!("{head}|{body}"),
-        "Undo snapshots kept|side is forgotten. /gone/sub is gone, so its undo snapshots couldn't be deleted. If it was in a git repository, git for-each-ref refs/pulsar/undo/side/ there lists them."
+        "Undo snapshots kept|Removed side. /gone/sub is gone, so its undo snapshots couldn't be deleted. If it was in a git repository, git for-each-ref refs/pulsar/undo/side/ there lists them."
     );
     // not an object, or not JSON: nothing to say
     assert_eq!(settings::forget_done("[1]"), None);

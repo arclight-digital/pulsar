@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
 Name=Agents
-Comment=Coding agents' sessions: their terminals, what they changed, and undo
+Comment=Watch coding agent sessions, review file diffs, and undo changes
 Keywords=pulsar;agent;session;claude;codex;antigravity;agy;opencode;tmux;undo;diff;
 Exec=/usr/libexec/pulsar/pulsar-agents
 Icon=digital.arclight.Pulsar.Agents

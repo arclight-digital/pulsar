@@ -473,7 +473,7 @@ fn update_check_an_nvidia_machine_held_back_is_up_to_date_and_is_told_why() {
     assert_eq!(r.status, 0);
     assert_eq!(
         r.out,
-        "up to date: 44.1 (ghcr.io/x/pulsar-nvidia:latest)\nnvidia held back: Build 44.2 shipped for other machines, but the nvidia image did not build. This machine stays on 44.1 until an nvidia image builds.\n"
+        "up to date: 44.1 (ghcr.io/x/pulsar-nvidia:latest)\nNVIDIA held back: Build 44.2 shipped for other machines, but the nvidia image did not build. This machine stays on 44.1 until an NVIDIA image builds.\n"
     );
 }
 
@@ -485,7 +485,7 @@ fn update_check_a_changelog_about_another_build_gives_the_versions_alone() {
     t.skopeo("ghcr.io/x/pulsar:latest", "sha256:vvv", "44.2");
     t.held_changelog("sha256:older", "a reason from another night");
     let r = t.run(&["update", "--check"]);
-    assert!(r.out.ends_with("nvidia held back: Build 44.2 shipped without its nvidia image. This machine stays on 44.1 until one builds.\n"), "{}", r.out);
+    assert!(r.out.ends_with("NVIDIA held back: Build 44.2 shipped without its NVIDIA image. This machine stays on 44.1 until one builds.\n"), "{}", r.out);
 }
 
 #[test]
@@ -564,7 +564,7 @@ fn update_notify_a_hold_is_one_notification_per_build_held_on_not_one_a_night() 
     t.run(&["update", "--check", "--notify"]);
     assert_eq!(
         t.notes(),
-        ["--app-name=Pulsar --icon=software-update-available Nvidia update held back Build 44.2 shipped for other machines, but the nvidia image did not build. This machine stays on 44.1 until an nvidia image builds."]
+        ["--app-name=Pulsar --icon=software-update-available NVIDIA update held back Build 44.2 shipped for other machines, but the nvidia image did not build. This machine stays on 44.1 until an NVIDIA image builds."]
     );
     assert_eq!(t.read("state/notified-held-digest"), "sha256:aaa\n");
 }

@@ -120,7 +120,7 @@ fn next_version_help_prints_the_whole_header() {
     let sb = nv();
     let o = sb.run("next-version", &["--help"]);
     assert_eq!(o.status, 0);
-    assert!(has(&o.out, "--channel manual") && has(&o.out, "Fedora's own shape"));
+    assert!(has(&o.out, "--channel manual") && has(&o.out, "Uses Fedora's version shape"));
 }
 
 #[test]
@@ -321,7 +321,7 @@ fn a_pushed_build_pushes_the_base_first_and_names_its_digest() {
     assert!(has(&c, "org.opencontainers.image.description=Build input for Pulsar"));
     let rechunk = c.lines().find(|l| has(l, "build-chunked-oci")).unwrap();
     assert!(has(rechunk, "[digital.arclight.pulsar.base-image=ghcr.io/example/pulsar-base@sha256:feed]"));
-    assert!(has(rechunk, "org.opencontainers.image.description=Pulsar: stylish"));
+    assert!(has(rechunk, "org.opencontainers.image.description=Pulsar: an image-based"));
 }
 
 #[test]
@@ -990,7 +990,7 @@ fn a_night_whose_nvidia_is_held_back_ships_vanilla_and_says_why() {
     let o = sb.run("nightly", &[]);
     assert_eq!(o.status, 0);
     assert!(o.out.lines().any(|l| l == "nvidia: held back: kernel 7.3.3"));
-    assert!(has(&sb.calls(), "-- nvidia held back: kernel 7.3.3]"));
+    assert!(has(&sb.calls(), "; nvidia held back: kernel 7.3.3]"));
 }
 
 #[test]
@@ -1634,7 +1634,7 @@ case "${o}" in "") printf 'ping %s\n' "${data}" >> "${CALLS}" ;;
     let c = sb.calls();
     let ping = c.lines().find(|l| l.starts_with("ping ")).unwrap();
     assert!(ping.starts_with("ping 44.20260927.0 ok in "));
-    assert!(ping.ends_with(&format!("days ({exp}); renew it")) && has(ping, "s -- WARNING: the site commit token expires in "));
+    assert!(ping.ends_with(&format!("days ({exp}); renew it")) && has(ping, "s; WARNING: the site commit token expires in "));
 }
 
 #[test]

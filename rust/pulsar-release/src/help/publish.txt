@@ -1,21 +1,20 @@
 Publish what the build produced: SBOMs, the changelog, the site.
 
-scripts/build.sh makes and pushes the images. Everything downstream of that
-push lives here -- describing what is in them, diffing that against last
-night, and updating the page that tells people about it.
+scripts/build.sh builds and pushes the images. Everything downstream of that
+push is kept here: describing what is in them, diffing against the previous
+build, and updating the site.
 
-This runs on the BUILDER, not on a control host, and that is a constraint
-rather than a preference: rpm-sbom reads the RPM database out of the
-image, and the manifest card is a transcript of the image's own baked
-manifest. Both need the images in local podman storage. A host without them
-would have to pull ~17GB back down to do work the builder can do for free.
+This runs on the BUILDER rather than a control host: rpm-sbom reads the RPM
+database out of the image, and the manifest card is a transcript of the
+image's own baked manifest. Both need the images in local podman storage. A
+host without them would have to pull ~17GB back down to do work the builder
+can do directly.
 
 One implementation, wherever it runs. scripts/nightly.sh calls this on the
-build host, and a workstation can call it directly -- the same code, so the
-site cannot say something the registry does not. The repo
-has already paid for the other arrangement once: the local build script and
-the inline CI pipeline drifted until a bug that shipped stale content for
-weeks could not reproduce locally at all.
+build host, and a workstation can call it directly using the same code, so
+the site stays in sync with the registry. Previously, the local build script
+and the inline CI pipeline drifted until a bug that shipped stale content for
+weeks could not be reproduced locally.
 
   scripts/publish.sh --version 44.20260806.3 --dry-run
   scripts/publish.sh --version 44.20260806.3 --prev-digest sha256:... --branch main
@@ -26,7 +25,7 @@ Options:
   --image-nvidia NAME  nvidia image         (default: $IMAGE_NVIDIA)
   --digest-vanilla D   published digest; defaults to what build.sh recorded
   --digest-nvidia D    in --work, so the normal case passes neither
-  --prev-digest D      the :latest digest from BEFORE the push -- see below
+  --prev-digest D      the :latest digest from BEFORE the push (see below)
   --work DIR           where build.sh left its digest files and layouts
   --branch NAME        the site repo's branch to commit to (default:
                        $GITHUB_REF_NAME, else main)
@@ -35,12 +34,11 @@ Options:
   --git-token-file P   token for the site commit, if the checkout has no
                        credentials of its own
   --no-promote         this build is not the published one. Per-build R2 keys
-                       are still written -- they describe a real image that
-                       was really pushed -- but none of the moving pointers
-                       are, and there is no site commit. What a manual build
-                       wants: evidence, defining nothing. R2 also stops being
-                       mandatory under this flag, because the one reason it is
-                       mandatory is publish_site, which does not run.
+                       are still written (they describe a real pushed image),
+                       but none of the moving pointers are updated, and there
+                       is no site commit. Intended for manual builds. R2 also
+                       stops being mandatory under this flag, because only
+                       publish_site requires it.
   --stage              a gated build, before its boot gate: everything a
                        release publishes, but nothing that makes it the
                        release. Per-build R2 keys are written, the moving
@@ -63,8 +61,8 @@ held.nvidia, the reason, for the site and for nvidia machines to read.
 while :latest still points at last night's build; by the time this runs the
 push has moved it. Whoever calls this must read it BEFORE calling build.sh
 and hand it over. It is provenance metadata on the changelog rather than its
-contents -- the diff baseline is the SBOM in R2 -- so getting it wrong is a
-changelog that cannot say what it diffed against, not an empty one.
+contents (the diff baseline is the SBOM in R2), so getting it wrong leaves
+the changelog without a diff-baseline reference rather than empty.
 
 Environment:
   R2_BUCKET                  where SBOMs and changelogs go
@@ -73,8 +71,6 @@ Environment:
   R2_CREDENTIALS_FILE        a file that sets them (the build host's idiom)
   REGISTRY_AUTH_FILE         optional; authenticates both podman and oras
 
-Requires: podman, oras, aws, git. The aws CLI is the one dependency that
-is not already on a build host -- it stays because it is the client this
-bucket is known to work with, including the checksum quirk below, and a
-hand-rolled SigV4 in the one place that writes the diff baseline is not a
-trade worth making.
+Requires: podman, oras, aws, git. The aws CLI is the one dependency not
+already on a build host; it stays because it is known to work with R2's
+checksum behavior.

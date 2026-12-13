@@ -166,7 +166,7 @@ fn make_credentials(d: &str) -> R<String> {
         "-out",
         &p("module.der"),
         "-subj",
-        "/O=signer-check/CN=TEST module key, made for one check, never enrol",
+        "/O=signer-check/CN=TEST module key, made for one check, never enroll",
         "-addext",
         "basicConstraints=critical,CA:FALSE",
         "-addext",

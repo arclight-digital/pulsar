@@ -340,8 +340,8 @@ fn arguments() {
     assert_eq!((code(&o), err(&o)), (2, "build-iso: unknown argument: --bogus\n".to_string()));
     let o = i.t.run(&i.prog, &["--variant", "x", "--help", "--bogus"]);
     assert_eq!(code(&o), 0);
-    assert!(out(&o).starts_with("# Build one installer ISO. The same way, everywhere.\n"));
-    assert!(out(&o).ends_with("# does not reuse the nightly's /var/mnt/podman relocation.\n"));
+    assert!(out(&o).starts_with("Build one installer ISO the same way everywhere.\n"));
+    assert!(out(&o).ends_with("does not reuse the nightly's /var/mnt/podman relocation.\n"));
     let o = i.t.run(&i.prog, &["--variant", "arm", "--image", "x", "--keyless"]);
     assert_eq!((code(&o), err(&o)), (2, "build-iso: --variant must be vanilla or nvidia\n".to_string()));
     let o = i.t.run(&i.prog, &["--variant", "vanilla", "--keyless"]);
@@ -358,7 +358,7 @@ fn not_root_and_no_signer_are_refused_before_anything_runs() {
     assert_eq!(code(&o), 2);
     assert_eq!(
         err(&o),
-        "build-iso: no signer configured: pass --signer-url and --signer-token-file, or --keyless (an unsigned ISO is not a thing this pipeline produces)\n"
+        "build-iso: no signer configured: pass --signer-url and --signer-token-file, or --keyless (this pipeline always signs ISOs)\n"
     );
     let o = i.build(&["--keyless", "--variant", "vanilla"], &[("GRAPHROOT", "/var/mnt/podman")]);
     assert_eq!(code(&o), 2);
@@ -495,7 +495,7 @@ fn a_signature_that_does_not_verify_fails_the_build() {
     let o = i.build(&a, &[("VERIFY_RC", "1")]);
     assert_eq!(code(&o), 1);
     assert!(err(&o).ends_with(
-        "does not verify against keys/cosign.pub and its Rekor entry: halo is signing with a key this repo has never heard of, or the log answer is bad\n"
+        "does not verify against keys/cosign.pub and its Rekor entry (halo signed with an unknown key, or the Rekor response is invalid)\n"
     ));
 }
 

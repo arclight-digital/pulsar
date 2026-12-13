@@ -1487,9 +1487,9 @@ test sinks ... ok
 ==> glass, theme extension and polkit rule tests, with node
 test node::x ... ok
 
-==> degrade honestly on a non-Pulsar host
+==> handle a non-Pulsar host without failing
 pulsar 26.12.1
-no manifest here, so this must fail cleanly rather than crash:
+no manifest here, so this must exit nonzero without crashing:
 ok
 
 ==> all checks passed

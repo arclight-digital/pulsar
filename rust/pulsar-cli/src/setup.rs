@@ -408,14 +408,31 @@ pub fn cmd_setup(args: &[OsString]) -> ! {
         "gamescale" => {}
         _ => {
             if matches!(rest_s.first().map(String::as_str), Some("-h" | "--help")) {
-                // every line of the help whose first word is the recipe
-                let lines: Vec<&str> =
-                    SETUP_HELP.lines().filter(|l| l.split_ascii_whitespace().next() == Some(recipe.as_str())).collect();
+                // the recipe's line and any indented continuation lines
+                let mut lines: Vec<&str> = Vec::new();
+                let mut capturing = false;
+                for l in SETUP_HELP.lines() {
+                    if l.starts_with("  ") && !l.starts_with("   ") {
+                        capturing = l.split_ascii_whitespace().next() == Some(recipe.as_str());
+                        if capturing {
+                            lines.push(l);
+                        }
+                    } else if capturing && l.starts_with("   ") {
+                        lines.push(l);
+                    } else {
+                        capturing = false;
+                    }
+                }
                 if lines.is_empty() {
                     die(&format!("unknown recipe: {recipe} (see: pulsar setup --help)"));
                 }
-                for l in lines {
-                    out(&format!("pulsar setup {}\n", l.trim_start_matches(' ')));
+                for (i, l) in lines.iter().enumerate() {
+                    let rest = l.strip_prefix("  ").unwrap_or(l);
+                    if i == 0 {
+                        out(&format!("pulsar setup {rest}\n"));
+                    } else {
+                        out(&format!("             {rest}\n"));
+                    }
                 }
                 exit(0)
             }

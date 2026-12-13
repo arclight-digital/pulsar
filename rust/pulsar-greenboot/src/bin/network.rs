@@ -46,6 +46,6 @@ fn main() {
         std::process::exit(0);
     }
 
-    say("no default route once NetworkManager finished starting -- system booted without usable networking");
+    say("no default route once NetworkManager finished starting; system booted without usable networking");
     std::process::exit(1);
 }

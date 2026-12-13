@@ -216,5 +216,5 @@ fn help_prints_the_whole_header_examples_included() {
     let o = s.t.run(&s.nv, &["--help"]);
     assert_eq!(o.status, 0, "{}", o.output);
     assert!(o.has("--channel manual"), "{}", o.output);
-    assert!(o.has("Fedora's own shape"), "{}", o.output);
+    assert!(o.has("Uses Fedora's version shape"), "{}", o.output);
 }

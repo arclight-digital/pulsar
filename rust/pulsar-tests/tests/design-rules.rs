@@ -32,6 +32,12 @@ fn ui_lines_matching(re: &str) -> Vec<String> {
             stack.push(d.path());
         }
     }
+    for extra in ["ios/Sources", "mobile/lib"] {
+        let p = root.join(extra);
+        if p.is_dir() {
+            stack.push(p);
+        }
+    }
     let mut hits = Vec::new();
     while let Some(p) = stack.pop() {
         let Ok(md) = std::fs::metadata(&p) else { continue };

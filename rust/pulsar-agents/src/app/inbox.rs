@@ -87,7 +87,7 @@ impl Inbox {
         top.append(&gtk::Box::builder().css_classes(["hairline"]).build());
 
         // what the ticked messages can have done to them, together
-        let sel_all = gtk::CheckButton::builder().valign(gtk::Align::Center).tooltip_text("Tick every one shown").build();
+        let sel_all = gtk::CheckButton::builder().valign(gtk::Align::Center).tooltip_text("Select all shown").build();
         let sel_label = gtk::Label::builder().xalign(0.0).hexpand(true).build();
         let sel_read = gtk::Button::builder().label("Mark Read").css_classes(["flat"]).build();
         let sel_unread = gtk::Button::builder().label("Mark Unread").css_classes(["flat"]).build();
@@ -110,7 +110,7 @@ impl Inbox {
             .hscrollbar_policy(gtk::PolicyType::Never)
             .build();
         let hint = gtk::Label::builder()
-            .label("j k  move   ·   x  tick   ·   Enter  open   ·   p  paste   ·   u  unread   ·   Delete   ·   /  search")
+            .label("j k  move   ·   x  select   ·   Enter  open   ·   p  paste   ·   u  read/unread   ·   Del  delete   ·   /  search")
             .css_classes(["caption", "dim-label"])
             .margin_top(4)
             .margin_bottom(8)
@@ -425,7 +425,7 @@ impl Inbox {
                 .label("Paste into Agent Prompt")
                 .css_classes(["suggested-action", "pill"])
                 .valign(gtk::Align::Center)
-                .tooltip_text("Puts the ticked ones (or all of them) in this session's prompt, labelled with who sent each. Your Enter there sends them")
+                .tooltip_text("Pastes selected messages (or all of them) into this session's prompt, labeled with each sender. Press Enter there to send them.")
                 .build();
             let (me, kk, g) = (self.me(), key.clone(), rs.clone());
             paste.connect_clicked(move |_| {
@@ -757,7 +757,7 @@ impl Inbox {
             .popover(&pop)
             .css_classes(["pill"])
             .sensitive(any_to)
-            .tooltip_text(if any_to { "Paste it into another session's prompt" } else { "No other session runs on its machine" })
+            .tooltip_text(if any_to { "Paste it into another session's prompt" } else { "No other session is running on its machine" })
             .build()
     }
 

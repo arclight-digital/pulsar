@@ -320,7 +320,7 @@ impl StatusBar {
         } else {
             Some(format!(
                 "{} is signed in as {acct}{}",
-                agent_or(s.get("agent"), "None"),
+                agent_or(s.get("agent"), "The agent"),
                 s.get_str_t("machine").map(|m| format!(" on {m}")).unwrap_or_default()
             ))
         }

@@ -1,7 +1,7 @@
 # Pulsar Agents for iOS (Prototype)
 
 A native SwiftUI iOS / iPadOS companion app for connecting remotely to Pulsar
-coding-agent sessions over SSH — no custom daemon required on the host.
+coding-agent sessions over SSH, with no custom daemon required on the host.
 
 ## What it does
 
@@ -51,7 +51,7 @@ coding-agent sessions over SSH — no custom daemon required on the host.
 ## Connect a Pulsar machine
 
 Pair the phone with a QR code. On the machine, open Agents, then
-Preferences, then **Pair a Phone**, or run `pulsar machine pair` in a
+Preferences, then **Pair a phone**, or run `pulsar machine pair` in a
 terminal. In the app, tap **Add machine**, then **Scan pairing code**. The
 iPhone's Camera opens the app on the code too.
 
@@ -62,7 +62,7 @@ refuses to connect to that machine if its host key changes.
 `docs/AGENTS-SAFETY.md` has the details.
 
 Pairing needs the machine's SSH server on. Pulsar ships with it off, and Pair
-a Phone offers to turn it on. In a terminal:
+a phone offers to turn it on. In a terminal:
 
 ```bash
 sudo systemctl enable --now sshd
@@ -97,7 +97,7 @@ tinted variants for the home screen.
 
 1. In Xcode, select **Any iOS Device (arm64)** as the run destination.
 2. **Product → Archive** → **Distribute App → App Store Connect → Upload**.
-3. In App Store Connect, add yourself to an Internal Testing group — internal
+3. In App Store Connect, add yourself to an Internal Testing group; internal
    TestFlight builds skip App Review and stay valid for 90 days.
 
 ## Next steps before public release

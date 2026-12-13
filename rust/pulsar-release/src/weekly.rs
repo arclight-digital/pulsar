@@ -122,8 +122,8 @@ pub fn main(_args: &[String]) -> R {
     let hc = run::var("PULSAR_ISO_HEALTHCHECK_URL");
     if channel == "manual" {
         run::note("manual run: nothing published, so the ISO healthcheck is not pinged.");
-        run::note("Both ISOs built and were then discarded -- the disk only holds one at a");
-        run::note("time, so the cleanup between variants takes the first one with it.");
+        run::note("Both ISOs built and were then discarded (the disk only holds one at a");
+        run::note("time, so the cleanup between variants removes the first one).");
     } else if !hc.is_empty() {
         let mut ping = run::cmd("curl");
         ping.args(["-fsS", "--max-time", "20", "--retry", "3", "--data-binary"])
@@ -134,7 +134,7 @@ pub fn main(_args: &[String]) -> R {
             run::note("WARNING: healthcheck ping failed; the build itself succeeded");
         }
     } else {
-        run::note("NOTE: PULSAR_ISO_HEALTHCHECK_URL unset -- nothing is watching this timer.");
+        run::note("NOTE: PULSAR_ISO_HEALTHCHECK_URL unset; nothing is watching this timer.");
     }
     Ok(())
 }

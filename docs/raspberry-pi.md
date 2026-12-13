@@ -1,6 +1,6 @@
 # Pulsar on Raspberry Pi 4 (aarch64)
 
-`Containerfile.rpi` builds a stripped-down, `linux/arm64` Pulsar desktop on
+`Containerfile.rpi` builds a stripped-down `linux/arm64` Pulsar desktop on
 Fedora Silverblue for an 8 GB Raspberry Pi 4 (recommended with a USB 3 SSD,
 such as a DeskPi case).
 
@@ -22,7 +22,7 @@ such as a DeskPi case).
 ## 1. Build on an Apple Silicon MacBook
 
 An Apple Silicon Mac runs a native `linux/arm64` Linux VM through
-`podman machine` (no QEMU emulation overhead):
+`podman machine` (no QEMU emulation):
 
 ```bash
 brew install podman
@@ -57,26 +57,25 @@ podman build \
   .
 ```
 
-Push to GHCR (or any OCI registry your Pi can reach):
+Push to `ghcr.io` (or any OCI registry your Pi can reach):
 
 ```bash
 podman login ghcr.io
 podman push ghcr.io/arclight-digital/pulsar-rpi:latest
 ```
 
-> **Tip:** If you want to test over your LAN without pushing to GHCR, run a
-> throwaway registry on the Mac (`podman run -d -p 5000:5000 registry:2`),
-> push to `<mac-ip>:5000/pulsar-rpi:latest`, and pass
-> `--transport containers-storage` or an insecure-registry entry on the Pi.
+To test over your LAN without pushing to `ghcr.io`, run a throwaway registry on
+the Mac (`podman run -d -p 5000:5000 registry:2`), push to
+`<mac-ip>:5000/pulsar-rpi:latest`, and pass `--transport containers-storage` or
+an insecure-registry entry on the Pi.
 
 ## 2. Bootstrap the Pi 4 SSD with Fedora IoT
 
-The quickest way to get Pi 4 firmware, U-Boot, and `bootc` onto your DeskPi
-SSD is to flash Fedora IoT's aarch64 raw image, then switch it in place to
-Pulsar.
+The quickest way to get Pi 4 firmware, U-Boot, and `bootc` onto your USB SSD
+is to flash Fedora IoT's aarch64 raw image, then switch it in place to Pulsar.
 
-On a Fedora machine (e.g., your main Pulsar desktop) with the DeskPi SSD
-attached via USB:
+On a Fedora machine (for example, your main Pulsar desktop) with the USB SSD
+attached:
 
 ```bash
 # Install the helper in a toolbox if needed, or run on Fedora
@@ -88,7 +87,8 @@ sudo arm-image-installer \
   --addkey=~/.ssh/id_ed25519.pub
 ```
 
-(Replace `/dev/sdX` with the SSD's block device — double-check with `lsblk`.)
+(Check the SSD's block device with `lsblk` before replacing `/dev/sdX`. Any
+recent Fedora IoT aarch64 raw image with `bootc` works as the bootstrap.)
 Make sure your Pi 4's EEPROM bootloader is set to boot from USB (recent Pi 4
 EEPROMs do this by default).
 
@@ -130,4 +130,4 @@ pulsar machine run pi4 claude --prompt "your task"
   version flashed by `arm-image-installer`.
 - Wi-Fi (`brcmfmac`), HDMI audio, and V3D acceleration (`glxinfo -B` /
   `vulkaninfo`) come from Fedora's aarch64 kernel and `linux-firmware` in the
-  Silverblue base; verify they come up cleanly on your board.
+  Silverblue base. Verify they load without errors on your board.

@@ -18,7 +18,7 @@
 #
 # Opt out: systemctl --user mask pulsar-steam-gl-profile.service, then delete
 # ~/.var/app/com.valvesoftware.Steam/.nv/nvidia-application-profiles-rc.d/50-pulsar-steam-client
-Description=NVIDIA GL profile for the Steam client window
+Description=Install the NVIDIA GL profile for the Steam client window
 ConditionPathExists=/sys/module/nvidia
 
 [Service]

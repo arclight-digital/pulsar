@@ -250,7 +250,7 @@ fn the_network_check_takes_an_ipv6_only_networks_default_route() {
     assert_eq!(r.status, 1, "{}", r.output);
     assert_eq!(
         r.output,
-        "no default route once NetworkManager finished starting -- system booted without usable networking\n"
+        "no default route once NetworkManager finished starting; system booted without usable networking\n"
     );
 }
 
@@ -336,7 +336,7 @@ fn greenboot_an_opt_in_that_did_not_attach_warns() {
     t.set("SCX_ENABLED", "enabled");
     let r = t.run(SCX);
     assert_eq!(r.status, 1, "{}", r.output);
-    assert!(r.output.starts_with("scx.service is enabled but sched_ext is 'disabled' -- running stock EEVDF\n"), "{}", r.output);
+    assert!(r.output.starts_with("scx.service is enabled but sched_ext is 'disabled'; running stock EEVDF\n"), "{}", r.output);
     // waited PULSAR_SCX_WAIT seconds, asking each time, then once more,
     // and showed the unit
     let calls = t.calls();

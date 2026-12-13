@@ -27,7 +27,7 @@ use std::sync::Arc;
 
 pub const HELP: &str = include_str!("help/build.txt");
 
-const DESCRIPTION: &str = "Pulsar: stylish, atomic, modern Linux, rebuilt every night. https://getpulsar.dev";
+const DESCRIPTION: &str = "Pulsar: an image-based Fedora Silverblue desktop, rebuilt nightly. https://getpulsar.dev";
 
 #[derive(Clone)]
 struct Build {
@@ -844,8 +844,7 @@ impl Build {
             return to.fail(
                 1,
                 &format!(
-                    "could not read /usr/lib/os-release out of the chunked {name} layout: that is this CHECK failing rather \
-                     than the image; nothing is pushed either way, but fix the check, not the build"
+                    "could not read /usr/lib/os-release out of the chunked {name} layout (the check failed, not the build; nothing was pushed)"
                 ),
             );
         }

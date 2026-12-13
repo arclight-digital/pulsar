@@ -611,7 +611,7 @@ impl Pair {
                         }
                         let _ = common::gone(&quiet.png(&s.id));
                     }
-                    out("\ncancelled; the code no longer works\n");
+                    out("\ncanceled; the code no longer works\n");
                     exit(130);
                 }
                 std::thread::sleep(Duration::from_millis(100));
@@ -629,9 +629,13 @@ impl Pair {
                     return 0;
                 }
                 other => {
-                    let other = other.to_string();
+                    let label = match other {
+                        "cancelled" | "canceled" => "was canceled",
+                        "expired" => "expired",
+                        _ => other,
+                    };
                     let _ = self.cancel_quiet(&s.id);
-                    die(&format!("the code {other}; run pulsar machine pair again"));
+                    die(&format!("the code {label}; run pulsar machine pair again"));
                 }
             }
         }

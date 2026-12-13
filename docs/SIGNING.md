@@ -1,6 +1,6 @@
 # Signing
 
-Pulsar needs two unrelated signatures:
+Pulsar uses two unrelated keys to sign three artifacts:
 
 | | signs | key | when |
 |---|---|---|---|
@@ -12,9 +12,9 @@ Only the module signature involves Secure Boot. With Secure Boot on, a module
 signed by a key the machine hasn't enrolled doesn't load, and replacing that
 key means re-enrolling every machine (see "Rotating the module key").
 
-Both private keys live only on **halo** (the signing host, in
+Both private keys stay only on **halo** (the signing host, in
 `arclight-infra`). The builder holds a bearer token and asks halo's signer over
-the private network. This page is the contract halo's `signd` must meet; the
+the private network. This page is the contract halo's `signd` must meet. The
 module-signing client is `sign-file-oracle` (`rust/pulsar-iso`, installed at
 `/usr/libexec/pulsar/sign-file-oracle` in the image the NVIDIA build starts
 from).

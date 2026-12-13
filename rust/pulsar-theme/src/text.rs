@@ -22,12 +22,18 @@ fn re(pattern: &str) -> Regex {
 }
 
 /// The managed block's fences in gtk.css.
-pub const MARK_BEGIN: &str = "/* >>> pulsar-theme (managed; `pulsar-theme revert` removes it) >>> */";
+pub const MARK_BEGIN: &str = "/* >>> pulsar-theme (managed; `pulsar theme revert` removes it) >>> */";
+const LEGACY_MARK_BEGIN: &str = "/* >>> pulsar-theme (managed; `pulsar-theme revert` removes it) >>> */";
 pub const MARK_END: &str = "/* <<< pulsar-theme <<< */";
 
 /// The text without any managed block
 fn drop_blocks(text: &str) -> String {
-    let r = re(&format!(r"(?s){}.*?{}\n?", regex::escape(MARK_BEGIN), regex::escape(MARK_END)));
+    let r = re(&format!(
+        r"(?s)(?:{}|{}).*?{}\n?",
+        regex::escape(MARK_BEGIN),
+        regex::escape(LEGACY_MARK_BEGIN),
+        regex::escape(MARK_END),
+    ));
     r.replace_all(text, "").into_owned()
 }
 

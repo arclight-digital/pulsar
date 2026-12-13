@@ -110,8 +110,8 @@ fn a_full_disk_alongside_refused_with_the_numbers_an_empty_one_nothing_to_keep()
     assert!(!o.alongside.0);
     // the free number is the largest single gap, and says so
     let why = &o.alongside.1;
-    assert!(why.starts_with("Needs 39 GB of free space in one place. This disk has at most "), "{why}");
-    assert!(why.ends_with(" in one place. Shrink a partition from inside Linux first."), "{why}");
+    assert!(why.starts_with("Needs 39 GB of free space in one place. The largest gap on this disk is "), "{why}");
+    assert!(why.ends_with(". Shrink a partition from inside Linux first."), "{why}");
     assert_eq!(options(&d("/dev/sdb")).alongside, (false, "There is nothing on this disk to keep.".to_string()));
     assert!(options(&d("/dev/sdb")).erase.0);
 }
@@ -498,7 +498,7 @@ fn encryption_copy_no_exclamation_marks_american_spelling() {
 fn the_encryption_switch_starts_on_and_the_app_starts_encrypted() {
     let app = include_str!("app.rs");
     let flat: String = app.split_whitespace().collect();
-    assert!(flat.contains(r#"adw::SwitchRow::builder().use_markup(false).title("Encryptthedisk").active(true).subtitle("Recommended:protectsyourfilesifthecomputerislostorstolen")"#));
+    assert!(flat.contains(r#"adw::SwitchRow::builder().use_markup(false).title("Encryptthedisk").active(true).subtitle("Protectsyourfilesifthecomputerislostorstolen(recommended)")"#));
     assert!(app.contains("encrypt: true,"));
     assert!(app.contains("self.st.borrow_mut().encrypt = true;"));
 }
@@ -841,9 +841,9 @@ fn events_of_odd_shapes_are_read_past_and_say_no_more_than_they_said() {
     // an error that isn't text is shown as its JSON; one that is empty or null is unknown
     assert_eq!(error_of(&events(r#"[{"stage": "failed", "error": 5}]"#)), "5");
     assert_eq!(error_of(&events(r#"[{"stage": "failed", "error": "bootc exited 1"}, {"log": "later"}]"#)), "bootc exited 1");
-    assert_eq!(error_of(&events(r#"[{"stage": "failed", "error": ""}]"#)), "unknown error");
-    assert_eq!(error_of(&events(r#"[{"stage": "failed", "error": null}]"#)), "unknown error");
-    assert_eq!(error_of(&events(r#"[{"stage": "failed"}]"#)), "unknown error");
+    assert_eq!(error_of(&events(r#"[{"stage": "failed", "error": ""}]"#)), "Unknown error.");
+    assert_eq!(error_of(&events(r#"[{"stage": "failed", "error": null}]"#)), "Unknown error.");
+    assert_eq!(error_of(&events(r#"[{"stage": "failed"}]"#)), "Unknown error.");
     // without a failed event, the last line it printed
     assert_eq!(error_of(&events(r#"[{"log": "one"}, {"log": ""}]"#)), "The install stopped without an error message.");
     assert_eq!(error_of(&events(r#"[{"log": "one"}, {"stage": "check"}]"#)), "one");

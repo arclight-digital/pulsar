@@ -256,7 +256,7 @@ pub fn base_items(env: &Env) -> Vec<Item> {
         Item::new(
             "screen-text",
             "Copy text from the screen",
-            "Pick an area; its text goes on the clipboard",
+            "Pick an area to copy its text to the clipboard",
             "edit-copy-symbolic",
             s(&[&format!("{le}/pulsar-screen"), "text"]),
             "ocr read recognize screenshot",
@@ -265,7 +265,7 @@ pub fn base_items(env: &Env) -> Vec<Item> {
         Item::new(
             "screen-qr",
             "Read a QR code",
-            "Pick an area; the QR code's text goes on the clipboard",
+            "Pick an area to copy a QR code's contents to the clipboard",
             "camera-photo-symbolic",
             s(&[&format!("{le}/pulsar-screen"), "qr"]),
             "qr code barcode scan link url",
@@ -301,7 +301,7 @@ pub fn base_items(env: &Env) -> Vec<Item> {
         Item::new(
             "new-session",
             "New agent session",
-            "Pick an agent and a folder, in the Agents app",
+            "Pick an agent and a folder in the Agents app",
             "list-add-symbolic",
             s(&[&format!("{le}/pulsar-agents"), "--new"]),
             "agent start new session claude codex agy opencode",
@@ -310,7 +310,7 @@ pub fn base_items(env: &Env) -> Vec<Item> {
         Item::new(
             "updates",
             "Updates",
-            "Check for a new Pulsar image, in Pulsar Settings",
+            "Check for a new Pulsar image in Pulsar Settings",
             "software-update-available-symbolic",
             s(&[&format!("{le}/pulsar-settings"), "updates"]),
             "update upgrade version release",
@@ -328,7 +328,7 @@ pub fn base_items(env: &Env) -> Vec<Item> {
         Item::new(
             "checkpoint",
             "Make a checkpoint",
-            "Snapshot /etc and your settings; asks for your password",
+            "Snapshot /etc and your settings (asks for your password)",
             "document-save-symbolic",
             terminal(&["sudo", cli, "checkpoint"], true),
             "checkpoint snapshot backup restore undo etc",
@@ -615,7 +615,7 @@ pub fn where_(path: &str, home: &str) -> String {
 pub fn nothing_found(query: &str) -> (String, String) {
     (
         format!("Nothing matches \u{201c}{}\u{201d}", query.trim()),
-        "Search apps, files and actions, or type a sum like 15% of 80".into(),
+        "Search apps, files and actions, or type math like 15% of 80".into(),
     )
 }
 

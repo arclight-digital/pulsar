@@ -1,15 +1,16 @@
 # Releases
 
-- **Releases** (`YY.M.N`, written up here) are changes to what Pulsar adds
-  on top of Silverblue: the year, the month, and that month's release
-  number, so `26.9.1` is September 2026's first. The About page, the boot
-  menu, `pulsar manifest` and `pulsar doctor` all show it.
-- **Nightly builds** (`44.20260929.0`) carry each day's Fedora and Silverblue
-  updates, listed in the [nightly changelog](/docs/changelog), generated from
-  the images.
+Pulsar ships two version numbers in every update.
 
-Releases ship inside a nightly; both arrive through the same update. The two
-move independently: a month with no new Pulsar features keeps its release
+- **Releases** (`YY.M.N`) track changes to Pulsar's own apps, themes, and
+  services: the year, the month, and that month's release number, so `26.9.1`
+  is September 2026's first. The About page, the boot menu, `pulsar manifest`,
+  and `pulsar doctor` all show it.
+- **Nightly builds** (`44.20260929.0`) carry each day's upstream Fedora
+  Silverblue updates, listed in the [nightly changelog](/docs/changelog).
+
+Releases ship inside a nightly, so both arrive through the same update. The
+two move independently. A month with no new Pulsar features keeps its release
 while the builds go on, so the About page may read
 `Pulsar 26.9.1 (44.20261103.0)` in November.
 
@@ -36,15 +37,15 @@ them run any command on the host.
   were also compared widget by widget and screenshot by screenshot under
   a headless display.
 - Pulsar's apps no longer run on Python, and a process list shows each
-  under its own name instead of `python3`. Where
-  an app printed a whole Python traceback, it prints the traceback's last
-  line. An error that the old `pulsar` printed with a bash script's name
-  and line number now starts with `pulsar:`.
+  under its own name instead of `python3`. Instead of a full Python traceback,
+  an app now prints a single-line error message. An error that the old
+  `pulsar` printed with a bash script's name and line number now starts with
+  `pulsar:`.
 - Where a library or a tool already does a job, the programs use it:
   crates Fedora packages (cargo compiles them offline), and the tools the
   image ships, such as `git`, `tmux` and `podman`.
-- Short shell lines remain where a shell is what runs them: the line a
-  tmux pane starts an agent or a job with, and a command sent to another
+- Short shell snippets remain only where a shell executes them directly: the
+  line a tmux pane starts an agent or a job with, and a command sent to another
   machine, a toolbox or a terminal window.
 
 ### The Agents app
@@ -55,9 +56,9 @@ them run any command on the host.
   Prompt, Copy and Mark Read. All lists every message by day, and Trash
   keeps deleted ones for 30 days. Tick several to mark, delete or restore
   them together, forward one into another session's prompt, search, or
-  filter by session; j, k, x, Enter, p, u, Delete and / work in the list.
-  The Messages tab beside Changes and History is gone: the status bar
-  says how many messages wait to be passed on, and opens the Inbox.
+  filter by session. `j`, `k`, `x`, Enter, `p`, `u`, Delete, and `/` work in
+  the list. The Messages tab beside Changes and History is gone. The status
+  bar shows how many messages wait to be passed on, and opens the Inbox.
   `pulsar agent inbox --everyone --json` lists every message, and
   `--set-read`, `--set-unread`, `--delete`, `--restore <id>` and
   `--empty-trash` manage them from a terminal.
@@ -78,13 +79,13 @@ them run any command on the host.
   have messages; each goes to the next such session, and so does
   Ctrl+Shift+J. The selected session is a gray fill. A session whose turn
   it is has an accent ring on its icon and an accent dot at the end of its
-  row, and a gray dot marks a change you haven't seen. Nothing pulses any
-  more: the pulse redrew the window on every frame of the display, and
-  the app's memory grew until it froze (4.3 GB after three days).
+  row, and a gray dot marks a change you haven't seen. Nothing pulses
+  anymore. The pulse animation redrew the window on every frame of the
+  display, and the app's memory grew until it froze (4.3 GB after three days).
 - A window that stops responding for 30 seconds restarts itself. Your
-  sessions keep running and are there when it comes back; a command
-  running in a shell tab ends. Seen once on the NVIDIA image: after the
-  laptop woke from sleep, the app waited inside the graphics driver for a
+  sessions keep running and are there when it comes back, while any command
+  running in a shell tab ends. This was seen once on the NVIDIA image after
+  waking from sleep, when the app waited inside the graphics driver for a
   frame that never finished. The app also writes what each of its threads
   was doing to `~/.local/state/pulsar/agents-freeze.log` after 15 seconds,
   and won't restart twice within 10 minutes.
@@ -133,10 +134,10 @@ them run any command on the host.
 
 - `pulsar agent send` takes its text from `--file <path>` or `--stdin`,
   for long or multi-line messages.
-- Starting an Antigravity CLI session registers the `pulsar` MCP server
-  for agy, so it messages other sessions without asking you to approve
-  each `pulsar agent send`. An agy session resumes the conversation it
-  last had open, not the first one Pulsar saw.
+- Starting an Antigravity CLI (`agy`) session registers the `pulsar` MCP
+  server for Antigravity CLI, so it messages other sessions without asking you
+  to approve each `pulsar agent send`. An Antigravity CLI session resumes the
+  conversation it last had open, not the first one Pulsar saw.
 - `pulsar agent run --prompt` and `pulsar machine run --prompt` started
   by an agent, from inside its session, start the new session idle with
   the prompt waiting in its Inbox.
@@ -152,7 +153,8 @@ them run any command on the host.
   or dash.
 - Starting a sandboxed session no longer needs `python3` on the host.
 - Without `git`, `pulsar agent sessions --json` still lists every session,
-  with no snapshots, and says once that git can't be run. It listed none.
+  with no snapshots, and says once that git can't be run. Previously, it
+  listed none.
 - `pulsar agent undo <session> --file` on a path that goes through a
   symbolic link says so in one line. Before, git's own error came first.
 
@@ -227,12 +229,13 @@ them run any command on the host.
 - Welcome to Pulsar no longer keeps a CPU core at 100% while it is open.
 - In Pulsar Settings, Roll Back… appears once there is an image to go back
   to. A click before that failed.
-- `pulsar theme import base16` reads a base16 scheme as YAML proper: quoted keys
-  and a `#` inside a name work, and a file indented with tabs is refused.
+- `pulsar theme import base16` parses base16 schemes with a real YAML parser,
+  so quoted keys and a `#` inside a name work, and a file indented with tabs is
+  refused.
 - `pulsar theme revert` no longer stops part way when the theme's
   extension is the only one on. A shared theme whose slug isn't letters,
-  digits, `-` and `_` is refused; one could write and delete files outside
-  its folders.
+  digits, `-` and `_` is refused. Previously, a crafted slug could write and
+  delete files outside its folders.
 - `pulsar verify` fails a signature without its Rekor entry.
   `--allow-pre-rekor` checks an image signed before Rekor logging on the
   key alone.
@@ -264,14 +267,13 @@ CLI, and opencode moves to version 2.
 ### The Agents app
 
 - Agents, in the app grid and Pulsar Commands, shows every agent session
-  under its project, with the ones that need you first. Each session is the
-  agent's own terminal, inside the window. Closing the window leaves them
-  working.
+  under its project. Each session is the agent's own terminal, inside the
+  window. Closing the window leaves them working.
 - With no session open, the window asks what the agent should do, in which
   project. That text becomes the agent's first message, and the session's
-  name unless you type one in Name. The agent, a worktree of its own and
-  the sandbox sit beside it, remembered per project. Renaming a session
-  gives it a new icon.
+  name unless you type one in Name. Controls for choosing the agent, a
+  worktree, and the sandbox appear beside it and are remembered per project.
+  Renaming a session gives it a new icon.
 - Opening a stopped session continues it, on the same conversation for
   Claude Code and opencode, and for Antigravity CLI once Pulsar has seen
   its conversation. Codex CLI picks up its latest conversation in that
@@ -293,9 +295,9 @@ CLI, and opencode moves to version 2.
   project, and the project with the newest session first. Drag a session
   within its group, or a group by its heading, to put them in your own
   order (or right-click for Move Up and Move Down, or Alt+Up and Alt+Down
-  in the list, with Shift for the whole group); new ones still come in at
-  the top. One whose turn it is pulses. Right-clicking a terminal gives Copy and Paste, and Select
-  All in a shell.
+  in the list, with Shift for the whole group). New sessions still come in at
+  the top. A session waiting for your input pulses. Right-clicking a terminal
+  gives Copy and Paste, and Select All in a shell.
 - Ctrl+\` (or the terminal button in the header) opens a shell under the
   agent, in the session's folder (its worktree, when it has one), with a
   divider to drag. Ctrl+Shift+\` or + opens another in a new tab; each tab
@@ -356,15 +358,15 @@ CLI, and opencode moves to version 2.
   wherever it was started from. The notification also has Open in
   Terminal, for a terminal on the session instead. Without the app, Open
   opens a terminal.
-- Sessions can see each other. `pulsar agent read <name>` shows a
-  session's screen, and `pulsar agent send <name> <text>` types a message
-  into its prompt, labelled as from another session (`<name>@<machine>`
-  for a session on another of your machines). It goes in only at the end
-  of that agent's turn, never into a permission question, and while you
-  watch the session only with `--now`. Messages are logged in
-  `~/.local/state/pulsar/agents/messages.log`, and one session can send
-  another at most 10 in 10 minutes. Claude Code, Codex CLI and Antigravity
-  CLI sessions take messages; sandboxed sessions don't yet.
+- `pulsar agent read <name>` shows another session's screen, and
+  `pulsar agent send <name> <text>` types a message into its prompt, labeled as
+  from another session (`<name>@<machine>` for a session on another of your
+  machines). It goes in only at the end of that agent's turn, never into a
+  permission question, and while you watch the session only with `--now`.
+  Messages are logged in `~/.local/state/pulsar/agents/messages.log`, and one
+  session can send another at most 10 in 10 minutes. Claude Code, Codex CLI,
+  and Antigravity CLI sessions take messages, while sandboxed sessions don't
+  yet.
 - Help (F1, or the main menu) has the practices that keep agents out of
   each other's way, each tied to the feature that does it, and the keyboard
   shortcuts.
@@ -377,23 +379,23 @@ CLI, and opencode moves to version 2.
   both ways, `send --reply-to <id>` answers one, and the Messages tab
   beside Changes and History shows the open session's. A Claude Code
   session gets its mail through its own hooks, at the end of a turn or as
-  it arrives while the session sits idle, so nothing is typed into it.
+  it arrives while the session is idle, so nothing is typed into it.
   Antigravity CLI gets it the same way at the end of a turn. Codex CLI, and
   an idle Antigravity CLI, get it typed into their prompt.
 - `pulsar job run -- <command>` runs a long command in a tmux of its own,
   keeps its output (`pulsar job log`), and notifies you when it ends.
   `--notify <session>` also tells that agent session how it ended.
-- `pulsar mcp` gives agents the same: `sessions`, `session_read`,
+- `pulsar mcp` gives agents the same tools: `sessions`, `session_read`,
   `session_message` (with `reply_to`), `inbox`, `job_start`, `jobs`,
-  `job_log` and `job_stop`, and for your other machines `machines`,
-  `machine_job`, `machine_run` and `machine_fetch`: ask Claude on the laptop
-  to train it on the desktop, and it sends the work there, starts the job,
-  and hears how it ended. The
-  ones that change something are marked as writes, so the agent asks you
-  first. A sandboxed agent doesn't have `pulsar mcp`.
-- Your other Pulsar machines, over SSH: `pulsar machine add <name> <ssh
-  target>`, then their sessions show in the app as `name@machine`, and open
-  there as here. Each machine keeps one SSH connection open until it
+  `job_log` and `job_stop`, plus `machines`, `machine_job`, `machine_run` and
+  `machine_fetch` for your other machines. For example, an agent on a laptop
+  can send a branch to a desktop, start a build or training job there, and
+  receive the result when it finishes. The ones that change something are
+  marked as writes, so the agent asks you first. A sandboxed agent doesn't
+  have `pulsar mcp`.
+- Run `pulsar machine add <name> <ssh target>` to connect another Pulsar
+  machine over SSH. Its sessions show in the app as `name@machine` and open
+  the same way as local sessions. Each machine keeps one SSH connection open
   breaks, you remove the machine or you log out. The app connects only
   while its window is in front and the screen is unlocked, so an SSH agent
   like 1Password asks for the key once per connection. If you cancel that
@@ -405,15 +407,14 @@ CLI, and opencode moves to version 2.
   The same page, and `pulsar machine discover`, list the Pulsar machines
   that announce, each with Add. If your SSH key isn't on one yet, Add says
   the `ssh-copy-id` line to run.
-- Work can move to another machine. `pulsar machine run <machine> <agent>
-  --prompt <text>` sends your branch there, with what isn't committed as one
-  commit on top, to the same project under your home there, and starts the
-  agent on it in a worktree. `pulsar machine job <machine> --notify <session>
-  -- <command>` runs a command there the same way, and the session here hears
-  how it ended. `pulsar machine fetch <machine> <session>` brings that
-  session's branch back as `<machine>/<session>`, its uncommitted work on
-  top. Your checkout is never touched, on either side. Code goes by git;
-  data files don't move.
+- `pulsar machine run <machine> <agent> --prompt <text>` sends your branch to
+  another Pulsar machine, with uncommitted changes as one commit on top, to the
+  same project under your home there, and starts the agent on it in a worktree.
+  `pulsar machine job <machine> --notify <session> -- <command>` runs a command
+  there the same way, and the session here hears how it ended.
+  `pulsar machine fetch <machine> <session>` brings that session's branch back
+  as `<machine>/<session>`, its uncommitted work on top. Your checkout is never
+  touched on either side. Code moves via git, while data files stay put.
 - `pulsar agent diff <name>` shows what a session changed since it started.
   `pulsar agent run --prompt <text>` starts the agent with a first message.
 
@@ -437,8 +438,8 @@ CLI, and opencode moves to version 2.
   like GTK 4 ones.
 - With glass on, icons dragged onto the dash reach it again, so you can
   reorder favorites and add one from the app grid, and Alt+Tab selects the
-  app under the pointer. The glass's light lay over both and took the drag
-  and the hover.
+  app under the pointer. Previously, the glass lighting layer intercepted drags
+  and pointer hovers on both.
 - On the NVIDIA image, DirectX 11 games in Steam and Faugus no longer hang
   the GPU on DXVK's descriptor heap (Boltgun every run, Sins of a Solar
   Empire II on its first frame in a game): Pulsar sets
@@ -539,10 +540,10 @@ Super+Space opens Pulsar Commands. The desktop is GNOME 51.
   a menu lights the glass nearest it.
 - With Glass windows on, every app window, GTK 4 or GTK 3, is the theme's
   background color at 80% opacity, like the terminal, sidebar and page
-  alike. A title bar is part of the window, except where an app draws a bar
-  apart from it, such as Image Viewer's title bar and tab bars: those are
-  solid. Fullscreen windows are solid. Apps that draw their own window, such
-  as Firefox, are unchanged.
+  alike. Title bars are part of the glass window unless an app draws them
+  separately (such as Image Viewer's title bar or tab bars), in which case
+  they stay solid. Fullscreen windows are solid. Apps that draw their own
+  window, such as Firefox, are unchanged.
 - Dialogs that open in their own window are 80% opaque too, in the color
   the theme uses for menus inside apps. Dialogs inside a window
   (preferences, an alert) and toasts get the top bar menus' glass on
@@ -585,7 +586,8 @@ Super+Space opens Pulsar Commands. The desktop is GNOME 51.
 
 ## 26.10.1
 
-Pulsar's own installer, Pulsar Settings, and glass everywhere.
+This release adds Pulsar's own installer, Pulsar Settings, and wider glass
+support.
 
 ### Installer
 
@@ -611,19 +613,19 @@ Pulsar's own installer, Pulsar Settings, and glass everywhere.
 
 ### Pulsar Settings
 
-- A new app for what GNOME Settings has no room for. Appearance has the
+- Pulsar Settings covers options that GNOME Settings leaves out. Appearance has the
   theme and every glass and lighting switch. Updates shows the release and
   image, checks for an update, downloads it and restarts into it, rolls
   back to the previous image, and keeps the current one from being cleaned
   up.
-- The gear in Themes opens it, and so does the last page of the welcome.
+- The gear in Themes opens it, and so does the last page of Welcome to Pulsar.
 
 ### Glass and light
 
-- Menus, OSDs, notification banners, dialogs and the dash are clearer:
-  what is behind them keeps its shapes, softly blurred.
-- The overview stands on the blurred wallpaper. Its search box and the
-  dash's labels are lit glass.
+- Menus, OSDs, notification banners, dialogs and the dash are clearer. What is
+  behind them keeps its shapes, softly blurred.
+- The overview uses the blurred wallpaper as its background. Its search box and
+  the dash's labels are lit glass.
 - In apps, menus, popovers, floating dialogs and Files' file area are
   glass too.
 - Alt+Tab's thumbnails, window previews in the overview and "not
@@ -674,23 +676,23 @@ Pulsar's own installer, Pulsar Settings, and glass everywhere.
   image's signature and its log entry.
 - The sched_ext scheduler loads on machines installed by Pulsar's
   installer, which never had the kernel config file it needed.
-- AGENTS.md, the briefing coding agents read, is rewritten: shorter, and
-  checked against the system.
-- A rare misread is fixed: the first boot's install of the default apps
-  could report an installed app as missing and keep retrying, and
-  `pulsar checkpoint restore` could miss an update staged since the
-  checkpoint and leave it to boot next.
+- `AGENTS.md` (the briefing coding agents read) is shorter and now checked
+  against the system.
+- Fixed a state-parsing bug that caused two issues: the first-boot default-app
+  installer could treat an installed app as missing and loop, and
+  `pulsar checkpoint restore` could miss an update staged after the checkpoint
+  and leave it to boot next.
 
 ## 26.9.1
 
-The first numbered release: Pulsar's own look, and glass.
+The first numbered release introduces Pulsar's theming engine and glass effects.
 
 ### Themes
 
-- 20 themes, each recoloring the whole desktop in one step: GNOME Shell, GTK
-  4 and GTK 3 apps, the terminal, Text Editor, btop, coding agents and the
-  wallpaper. Two-mode themes follow Dark Style on their own.
-- The theme picker (Super+T) shows every theme as a card in its own colors;
+- Twenty themes recolor the whole desktop in one step: GNOME Shell, GTK 4 and
+  GTK 3 apps, the terminal, Text Editor, btop, coding agents and the wallpaper.
+  Two-mode themes follow Dark Style on their own.
+- Themes (Super+T) shows every theme as a card in its own colors.
   `pulsar theme set <name>` does the same from a terminal, and
   `pulsar theme revert` puts stock GNOME back.
 - Flatpak apps are themed by default, and GTK 3 apps follow Dark Style.
