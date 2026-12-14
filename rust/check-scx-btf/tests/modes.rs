@@ -5,11 +5,17 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::{Mutex, MutexGuard};
 
 const BIN: &str = env!("CARGO_BIN_EXE_check-scx-btf");
 
+// Writing the bpftool stand-in while another thread forks gzip/check-scx-btf
+// lets the child briefly inherit the writable fd and trigger ETXTBSY.
+static SERIAL: Mutex<()> = Mutex::new(());
+
 struct Env {
     dir: PathBuf,
+    _guard: MutexGuard<'static, ()>,
 }
 
 fn fixture(name: &str) -> String {
@@ -18,6 +24,7 @@ fn fixture(name: &str) -> String {
 
 impl Env {
     fn new(name: &str) -> Env {
+        let _guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("check-scx-btf-modes.{}.{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("stub")).unwrap();
@@ -36,7 +43,7 @@ impl Env {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::write(dir.join("btf-vmlinux"), b"\x9f\xeb\x01\x00").unwrap();
-        Env { dir }
+        Env { dir, _guard }
     }
 
     fn run(&self, args: &[&str], dump: &str, path: Option<&str>) -> (i32, String) {

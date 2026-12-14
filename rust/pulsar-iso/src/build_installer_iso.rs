@@ -164,16 +164,25 @@ fn run(r: &Runner, host: &mut Host) -> Res<()> {
     // Pre-bundle the core desktop Flatpaks (`core` in flatpaks.list) as a
     // single hardlink-preserving tarball so offline installs still boot with
     // a complete desktop and osbuild labels one file instead of tens of
-    // thousands. Kept outside the OCI image so nightly updates stay small.
-    let seed_dir = ctx.join("flatpak-seed");
-    std::fs::create_dir_all(&seed_dir)
-        .map_err(|e| r.fail(1, format_args!("cannot make {}: {e}", seed_dir.display())))?;
+    // thousands. Kept outside the OCI image so nightly updates stay small,
+    // and placed under system_files.installer/ in the temp build context so
+    // Containerfile.installer needs no extra COPY that breaks repo-root builds.
     if seed_flatpaks {
+        use std::os::unix::fs::PermissionsExt;
+        let seed_dir = ctx.join("system_files.installer/usr/share/pulsar/installer/flatpak-seed");
+        std::fs::create_dir_all(&seed_dir)
+            .map_err(|e| r.fail(1, format_args!("cannot make {}: {e}", seed_dir.display())))?;
         let stage = tempfile::Builder::new()
             .prefix("pulsar-flatpak-seed.")
             .tempdir_in("/var/tmp")
             .map_err(|e| r.fail(1, format_args!("cannot make flatpak seed dir in /var/tmp: {e}")))?;
+        // mkdtemp creates 0700; tar -C <stage> . records `.`'s mode, which
+        // would leave /var/lib/flatpak unreadable by non-root users on extract.
+        std::fs::set_permissions(stage.path(), std::fs::Permissions::from_mode(0o755))
+            .map_err(|e| r.fail(1, format_args!("cannot chmod {}: {e}", stage.path().display())))?;
         let mount = format!("{}:/var/lib/flatpak", stage.path().display());
+        // cleanup.rs empties /var in the published image so /root -> /var/roothome
+        // is a dangling symlink; hand dbus-run-session and flatpak a real HOME.
         r.must(r.cmd("podman").args([
             "run",
             "--rm",
@@ -181,6 +190,8 @@ fn run(r: &Runner, host: &mut Host) -> Res<()> {
             "--pull=never",
             "--security-opt",
             "label=disable",
+            "-e",
+            "HOME=/tmp",
             "--entrypoint",
             "/usr/libexec/pulsar/flatpak-defaults",
             "-v",

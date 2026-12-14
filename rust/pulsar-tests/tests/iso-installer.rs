@@ -415,7 +415,12 @@ fn policy_setup(e: &Env, enforce: &str, policy: &str) -> String {
             r#"#!/usr/bin/env bash
 printf 'podman %s\n' "$*" >> "{log}"
 case "$1" in
-  run) printf '/usr/bin/a\tsystem_u:object_r:bin_t:s0\n/usr/lib/systemd/system-generators/systemd-clonesetup-generator\t--\tsystem_u:object_r:systemd_clonesetup_generator_exec_t:s0\n/usr/bin/b\tsystem_u:object_r:bin_t:s0\n/dev/x\t<<none>>\n' ;;
+  run)
+    case "$*" in
+      *flatpak-defaults*) [ -n "${{SEED_FAILS:-}}" ] && exit 1; exit 0 ;;
+    esac
+    [ -n "${{RUN_FAILS:-}}" ] && exit 1
+    printf '/usr/bin/a\tsystem_u:object_r:bin_t:s0\n/usr/lib/systemd/system-generators/systemd-clonesetup-generator\t--\tsystem_u:object_r:systemd_clonesetup_generator_exec_t:s0\n/usr/bin/b\tsystem_u:object_r:bin_t:s0\n/dev/x\t<<none>>\n' ;;
   image) [ "$2" = inspect ] && echo 1000 ;;
 esac
 exit 0
@@ -563,12 +568,24 @@ fn a_host_already_permissive_or_without_selinux_builds_without_checking_or_switc
 fn an_installer_image_whose_file_contexts_can_t_be_read_stops_the_build() {
     let Some(e) = setup() else { return };
     let fs = policy_setup(&e, "1", "knows");
-    // the stand-in's run) line becomes one that exits 1
-    let p = e.bin.join("podman");
-    let s: Vec<String> =
-        read(&p).lines().map(|l| if l.starts_with("  run) printf ") { "  run) exit 1 ;;".to_string() } else { l.to_string() }).collect();
-    write_exec(&p, &(s.join("\n") + "\n"));
-    let o = installer_build(&e, &fs, &[("PULSAR_ISO_PERMISSIVE", "1")], 1);
+    let o = installer_build(&e, &fs, &[("PULSAR_ISO_PERMISSIVE", "1"), ("RUN_FAILS", "1")], 1);
     assert!(o.has("could not read the installer image's file_contexts"), "{}", o.output);
     assert!(!e.log().lines().any(|l| l.starts_with("image-builder")));
+}
+
+#[test]
+fn flatpak_seed_runs_before_podman_build_and_its_failure_stops_the_build() {
+    let Some(e) = setup() else { return };
+    let fs = policy_setup(&e, "0", "knows");
+    installer_build(&e, &fs, &[], 0);
+    let log = e.log();
+    let seed = log.lines().position(|l| l.starts_with("podman run ") && l.contains("flatpak-defaults") && l.contains("--only core"));
+    let build = log.lines().position(|l| l.starts_with("podman build "));
+    assert!(seed.is_some() && build.is_some() && seed < build, "{log}");
+
+    write(&e.log, "");
+    let _ = std::fs::remove_dir_all(e.t.join("out"));
+    let o = installer_build(&e, &fs, &[("SEED_FAILS", "1")], 1);
+    assert!(o.has("podman run failed"), "{}", o.output);
+    assert!(!e.log().lines().any(|l| l.starts_with("podman build ")), "{}", e.log());
 }

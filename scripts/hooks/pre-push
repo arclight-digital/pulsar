@@ -1,0 +1,57 @@
+#!/bin/sh
+# Guard pushes to refs/heads/main with ./scripts/check.sh.
+#
+# Feature branches push immediately. Pushes to main pass immediately when
+# <git-dir>/pulsar-check-passed already matches the pushed commit's tree SHA
+# (written by scripts/check.sh on a clean checkout); otherwise check.sh runs
+# here and blocks the push if any check fails.
+#
+# Enable once per clone: git config core.hooksPath scripts/hooks
+set -eu
+
+ZERO=0000000000000000000000000000000000000000
+main_sha=""
+
+while IFS=' ' read -r _local_ref local_sha remote_ref _remote_sha; do
+  if [ "${remote_ref:-}" = "refs/heads/main" ] && [ -n "${local_sha:-}" ] && [ "${local_sha}" != "${ZERO}" ]; then
+    main_sha=${local_sha}
+  fi
+done
+
+if [ -z "${main_sha}" ]; then
+  exit 0
+fi
+
+repo=$(git rev-parse --show-toplevel)
+git_dir=$(git rev-parse --git-dir)
+tree=$(git rev-parse "${main_sha}^{tree}")
+short=$(git rev-parse --short "${main_sha}")
+stamp="${git_dir}/pulsar-check-passed"
+
+if [ -f "${stamp}" ] && [ "$(cat "${stamp}")" = "${tree}" ]; then
+  printf 'pre-push: check.sh already passed for main (%s)\n' "${short}" >&2
+  exit 0
+fi
+
+head_sha=$(git rev-parse HEAD)
+if [ "${head_sha}" != "${main_sha}" ]; then
+  printf 'pre-push: refusing to push %s to main while HEAD is %s; check out %s and run ./scripts/check.sh\n' \
+    "${short}" "$(git rev-parse --short HEAD)" "${short}" >&2
+  exit 1
+fi
+
+if ! git diff --quiet HEAD || ! git diff --cached --quiet; then
+  printf 'pre-push: working tree has uncommitted changes; commit or stash them and run ./scripts/check.sh before pushing to main\n' >&2
+  exit 1
+fi
+
+untracked=$(git ls-files --others --exclude-standard -- \
+  rust build system_files system_files.nvidia system_files.installer system_files.rpi scripts assets docs)
+if [ -n "${untracked}" ]; then
+  printf 'pre-push: untracked files exist under checked paths; remove or commit them before pushing to main:\n%s\n' \
+    "${untracked}" >&2
+  exit 1
+fi
+
+printf 'pre-push: running ./scripts/check.sh before pushing %s to main\n' "${short}" >&2
+exec "${repo}/scripts/check.sh"

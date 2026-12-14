@@ -1387,7 +1387,9 @@ fn check_setup() -> Rig {
     t.stub("id", "#!/bin/sh\necho \"${UID_IS:-1000}\"\n");
     t.stub(
         "podman",
-        &format!("{CK_LOG}case \"$*\" in *node::*) printf \"${{NODE_OUT:-test node::x ... ok}}\\n\" ;; *network-sinks*) printf 'test sinks ... ok\\n' ;; *) printf 'test drivers ... ok\\n' ;; esac\n"),
+        &format!(
+            "{CK_LOG}case \"$*\" in *\"image exists\"*) exit 0 ;; *\"cargo test\"*) [ -z \"${{CARGO_FAIL:-}}\" ] || exit 101 ;; *the_generated_shim_is_clean_posix_sh*) printf \"${{SHIM_OUT:-test the_generated_shim_is_clean_posix_sh ... ok}}\\n\" ;; *ShellCheck*) exit \"${{SC_RC:-0}}\" ;; *node::*) printf \"${{NODE_OUT:-test node::x ... ok}}\\n\" ;; *network-sinks*) printf 'test sinks ... ok\\n' ;; *) printf 'test drivers ... ok\\n' ;; esac\n"
+        ),
     );
     for i in 0..31 {
         t.write(&format!("repo/scripts/s{i:02}.sh"), "#!/bin/sh\n");
@@ -1409,7 +1411,9 @@ fn check_setup() -> Rig {
             "#!/bin/sh\necho \"rust-tests $*\" >> \"$T/calls\"\n[ -z \"${RT_FAIL:-}\" ] || { echo \"rust-tests: no toolchain\" >&2; exit 2; }\necho \"${T%/}/rt\"\n",
         ),
         ("system_files/usr/share/x.xml", "<x/>\n"),
-        ("Containerfile", "ARG FEDORA_VERSION=45\nFROM x\n"),
+        ("Containerfile", "ARG FEDORA_VERSION=45\nFROM example.invalid/toolchain@sha256:1 AS rust\nFROM x\n"),
+        ("rust/Cargo.toml", "[workspace]\n"),
+        ("build/pulsar-build/Cargo.toml", "[package]\n"),
         // pulsar.rs's "check.sh finds every script a checkout tracks: by
         // .sh and .py, by a #! naming a shell or python, and nothing else"
         ("scripts/new-tool", "#!/usr/bin/env bash\necho\n"),
@@ -1435,7 +1439,7 @@ fn check_setup() -> Rig {
         let f = format!("rt/{p}");
         t.write(
             &f,
-            "#!/bin/sh\nT=${0%/rt/*}\necho \"rust-test ${0##*/} $* HOME=$HOME PULSAR_RUST_BIN=$PULSAR_RUST_BIN PULSAR_CLI=$PULSAR_CLI PULSAR_TESTS_REPO=$PULSAR_TESTS_REPO PULSAR_GATE_BIN=${PULSAR_GATE_BIN:+set}\" >> \"$T/calls\"\n[ \"${0##*/}\" != \"$(cat \"$T/fail-test\" 2>/dev/null)\" ] || exit 101\n",
+            "#!/bin/sh\nT=${0%/rt/*}\necho \"rust-test ${0##*/} $* HOME=$HOME PULSAR_RUST_BIN=$PULSAR_RUST_BIN PULSAR_CLI=$PULSAR_CLI PULSAR_TESTS_REPO=$PULSAR_TESTS_REPO PULSAR_GATE_BIN=${PULSAR_GATE_BIN:+set}\" >> \"$T/calls\"\n[ \"${0##*/}\" != \"$(cat \"$T/skip-test\" 2>/dev/null)\" ] || printf '\\npulsar-tests skip fake_case: needs PULSAR_RUST_BIN\\n'\n[ \"${0##*/}\" != \"$(cat \"$T/fail-test\" 2>/dev/null)\" ] || exit 101\n",
         );
         t.chmod_x(&f);
     }
@@ -1472,6 +1476,8 @@ xmllint: 1 file(s) well-formed
 
 ==> the release programs, for their tests
 release programs: RP
+
+==> workspace Rust tests (rust/ and build/pulsar-build)
 
 ==> the Rust tests
 rust tests: RT
@@ -1529,23 +1535,26 @@ fn check_every_check_in_order() {
     assert_eq!(lines[3], "lint-containerfile.sh Containerfile Containerfile.nvidia Containerfile.installer Containerfile.rpi");
     assert_eq!(lines[4], "xmllint --noout system_files/usr/share/x.xml");
     assert_eq!(lines[5], "release-programs ");
-    assert_eq!(lines[6], "rust-tests ");
+    assert_eq!(lines[6], "podman image exists example.invalid/toolchain@sha256:1");
+    assert!(lines[7].contains(&format!("-v {repo}/rust:/src:ro")) && lines[7].ends_with("timeout 1200 cargo test --offline --locked"), "{}", lines[7]);
+    assert!(lines[8].contains(&format!("-v {repo}/build/pulsar-build:/src:ro")) && lines[8].ends_with("cargo test --offline --locked"), "{}", lines[8]);
+    assert_eq!(lines[9], "rust-tests ");
     // then every test program, in the list's order, with a fresh home, the
     // suite's variables and the checkout, never its node cases
-    assert!(lines[7].starts_with("rust-test agent-gate --test-threads=1 --skip node:: HOME=/var/tmp/tmp."), "{}", lines[7]);
-    let home = lines[7].split("HOME=").nth(1).unwrap().split(' ').next().unwrap();
+    assert!(lines[10].starts_with("rust-test agent-gate --show-output --test-threads=1 --skip node:: HOME=/var/tmp/tmp."), "{}", lines[10]);
+    let home = lines[10].split("HOME=").nth(1).unwrap().split(' ').next().unwrap();
     let n = tests.len();
     for (i, p) in tests.iter().enumerate() {
-        assert_eq!(lines[7 + i], format!("rust-test {p} --test-threads=1 --skip node:: HOME={home} PULSAR_RUST_BIN={rp} PULSAR_CLI={rp}/pulsar PULSAR_TESTS_REPO={repo} PULSAR_GATE_BIN=set"));
+        assert_eq!(lines[10 + i], format!("rust-test {p} --show-output --test-threads=1 --skip node:: HOME={home} PULSAR_RUST_BIN={rp} PULSAR_CLI={rp}/pulsar PULSAR_TESTS_REPO={repo} PULSAR_GATE_BIN=set"));
     }
-    assert!(lines[7 + n].starts_with("podman run --rm --ulimit core=0 --security-opt label=disable -v "), "{}", lines[7 + n]);
+    assert!(lines[10 + n].starts_with("podman run --rm --ulimit core=0 --security-opt label=disable -v "), "{}", lines[10 + n]);
     // only the node tests' container gets the programs (for the CLI): the
     // driver check's ran on the host here
     assert_eq!(calls.matches("release-programs:ro").count(), 1, "{calls}");
     assert!(calls.contains(&format!(":/opt/pulsar:ro -v {rt}:/opt/rust-tests:ro -v {rp}:/opt/release-programs:ro -e PULSAR_CLI=/opt/release-programs/pulsar registry.fedoraproject.org/fedora:45 bash -c \n    dnf5 install -y -q nodejs jq git python3 >/dev/null &&\n")), "{calls}");
     // the honest-degrade checks ran this checkout's CLI
     assert!(calls.ends_with("pulsar --version\npulsar doctor --json\njq -e .checks | length > 0\npulsar doctor --json\njq -e all(.checks[]; .summary | length > 0)\npulsar report\njq -e .report.schema == 1 and (.units | type == \"object\")\npulsar manifest\n"), "{calls}");
-    assert!(lines[7 + n].ends_with(&format!(":/opt/pulsar:ro -v {rt}:/opt/rust-tests:ro registry.fedoraproject.org/fedora:45 bash -c ")), "{}", lines[7 + n]);
+    assert!(lines[10 + n].ends_with(&format!(":/opt/pulsar:ro -v {rt}:/opt/rust-tests:ro registry.fedoraproject.org/fedora:45 bash -c ")), "{}", lines[10 + n]);
     assert!(calls.contains("dnf5 install -y -q python3 pipewire wireplumber pipewire-utils >/dev/null &&\n    cd /opt/pulsar && rc=0 &&\n    for p in network-sinks; do\n      TMPDIR=/var/tmp PULSAR_TESTS_REPO=/opt/pulsar \"/opt/rust-tests/${p}\" --show-output --test-threads=1  || rc=1\n    done &&\n    exit \"${rc}\""), "{calls}");
     let all = tests.join(" ");
     assert!(calls.contains(&format!("dnf5 install -y -q nodejs jq git python3 >/dev/null &&\n    cd /opt/pulsar && rc=0 &&\n    for p in {all}; do\n      TMPDIR=/var/tmp PULSAR_TESTS_REPO=/opt/pulsar \"/opt/rust-tests/${{p}}\" --show-output --test-threads=1 node:: || rc=1\n")), "{calls}");
@@ -1588,8 +1597,8 @@ fn check_as_root_the_suite_runs_again_as_nobody() {
     // every Rust test ran in both passes: the second under setpriv
     let rt = t.s("rt");
     for p in rust_tests() {
-        assert_eq!(calls.matches(&format!("\nrust-test {p} --test-threads=1 --skip node:: ")).count(), 1, "{p}");
-        assert!(calls.contains(&format!(" PULSAR_TESTS_REPO={} PULSAR_GATE_BIN=", t.s("repo"))) && calls.contains(&format!(" {rt}/{p} --test-threads=1 --skip node::\n")), "{p}");
+        assert_eq!(calls.matches(&format!("\nrust-test {p} --show-output --test-threads=1 --skip node:: ")).count(), 1, "{p}");
+        assert!(calls.contains(&format!(" PULSAR_TESTS_REPO={} PULSAR_GATE_BIN=", t.s("repo"))) && calls.contains(&format!(" {rt}/{p} --show-output --test-threads=1 --skip node::\n")), "{p}");
     }
 }
 
@@ -1782,7 +1791,7 @@ fn check_the_release_programs_are_had_once_and_handed_to_every_pass() {
     let given = t.s("given");
     let (rc, out, err) = check(&t, &[("PULSAR_RUST_BIN", &given)]);
     assert_eq!(rc, 0, "{out}{err}");
-    assert!(out.contains(&format!("\n==> the release programs, for their tests\nrelease programs: {given}\n\n==> the Rust tests\n")), "{out}");
+    assert!(out.contains(&format!("\n==> the release programs, for their tests\nrelease programs: {given}\n\n==> workspace Rust tests (rust/ and build/pulsar-build)\n\n==> the Rust tests\n")), "{out}");
     let calls = t.read("calls");
     assert!(!calls.contains("\nrelease-programs "), "{calls}");
     assert!(calls.contains(&format!(" PULSAR_RUST_BIN={given} PULSAR_CLI={given}/pulsar PULSAR_TESTS_REPO=")), "{calls}");
@@ -1813,4 +1822,102 @@ fn check_the_driver_checks_container_gets_the_release_programs() {
     );
     // and the node tests' (for the CLI), and no other container does
     assert_eq!(calls.matches("release-programs:ro").count(), 2, "{calls}");
+}
+
+#[test]
+fn check_shellcheck_falls_back_to_container_when_missing_on_host_and_runs_shim_test() {
+    let t = check_setup();
+    std::fs::remove_file(t.p("bin/shellcheck")).expect("rm");
+    let (rc, out, err) = check(&t, &[]);
+    assert_eq!(rc, 0, "{out}{err}");
+    assert!(out.contains("missing here: shellcheck; running it in a container"), "{out}");
+    assert!(out.contains("\n==> generated shim shellcheck test, with shellcheck\ntest the_generated_shim_is_clean_posix_sh ... ok\n"), "{out}");
+    let calls = t.read("calls");
+    assert!(calls.contains("dnf5 install -y -q ShellCheck >/dev/null && cd /opt/pulsar && shellcheck \"$@\""), "{calls}");
+    assert!(calls.contains("the_generated_shim_is_clean_posix_sh"), "{calls}");
+
+    // a skipped shim test in the container fails
+    let t = check_setup();
+    std::fs::remove_file(t.p("bin/shellcheck")).expect("rm");
+    let (rc, _, err) = check(&t, &[("SHIM_OUT", "test the_generated_shim_is_clean_posix_sh ... ok\\npulsar-tests skip the_generated_shim_is_clean_posix_sh: shellcheck not installed")]);
+    assert_eq!((rc, err.as_str()), (1, "FAIL: shellcheck shim test failed, skipped, or did not run\n"));
+}
+
+#[test]
+fn check_a_failing_workspace_cargo_test_stops_before_rust_tests() {
+    let t = check_setup();
+    let (rc, out, err) = check(&t, &[("CARGO_FAIL", "1")]);
+    assert_eq!(rc, 1);
+    assert!(out.ends_with("\n==> workspace Rust tests (rust/ and build/pulsar-build)\n"), "{out}");
+    assert_eq!(err, "FAIL: workspace cargo test (rust/)\n");
+    assert!(!t.read("calls").contains("\nrust-test "));
+}
+
+#[test]
+fn check_a_required_suite_skip_fails_the_rust_tests_pass() {
+    let t = check_setup();
+    t.write("skip-test", "iso-installer");
+    let (rc, _, err) = check(&t, &[]);
+    assert_eq!(rc, 1);
+    assert!(err.contains("FAIL: iso-installer skipped a required suite test: pulsar-tests skip fake_case: needs PULSAR_RUST_BIN"), "{err}");
+    assert!(err.ends_with("FAIL: Rust tests: iso-installer\n"), "{err}");
+}
+
+#[test]
+fn check_records_passed_tree_stamp_and_pre_push_guards_main_only() {
+    let t = check_setup();
+    // Commit the checkout so HEAD^{tree} exists and the working tree is clean.
+    t.commit("initial");
+    let (rc, out, err) = check(&t, &[]);
+    assert_eq!(rc, 0, "{out}{err}");
+    let tree = t.git(&["rev-parse", "HEAD^{tree}"]);
+    let head = t.git(&["rev-parse", "HEAD"]);
+    assert_eq!(t.read("repo/.git/pulsar-check-passed").trim(), tree);
+
+    // Install scripts/hooks/pre-push in this checkout with a stand-in check.sh
+    std::fs::create_dir_all(t.p("repo/scripts/hooks")).expect("mkdir hooks");
+    std::fs::copy(repo().join("scripts/hooks/pre-push"), t.p("repo/scripts/hooks/pre-push")).expect("copy hook");
+    t.chmod_x("repo/scripts/hooks/pre-push");
+    t.write("repo/scripts/check.sh", "#!/bin/sh\necho check-ran >> \"$T/hook-log\"\nexit \"${CHECK_RC:-0}\"\n");
+    t.chmod_x("repo/scripts/check.sh");
+    t.commit("add hook");
+    let head2 = t.git(&["rev-parse", "HEAD"]);
+    let tree2 = t.git(&["rev-parse", "HEAD^{tree}"]);
+
+    let run_hook = |stdin: &str, extra: &[(&str, &str)]| {
+        let mut c = t.cmd(&t.p("repo/scripts/hooks/pre-push"));
+        c.current_dir(t.p("repo")).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+        for (k, v) in extra {
+            c.env(k, v);
+        }
+        let mut ch = c.spawn().expect("hook");
+        use std::io::Write;
+        ch.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+        let o = ch.wait_with_output().unwrap();
+        (o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stderr).into_owned())
+    };
+
+    // Feature branch pushes bypass the hook without running check.sh
+    let (rc, err) = run_hook(&format!("refs/heads/feat {head2} refs/heads/feat 0000000000000000000000000000000000000000\n"), &[]);
+    assert_eq!(rc, 0, "{err}");
+    assert!(!t.p("hook-log").exists());
+
+    // Unstamped main push runs check.sh and blocks when it fails
+    let (rc, err) = run_hook(&format!("refs/heads/main {head2} refs/heads/main {head}\n"), &[("CHECK_RC", "1")]);
+    assert_eq!(rc, 1, "{err}");
+    assert_eq!(t.read("hook-log"), "check-ran\n");
+
+    // Stamped main push passes immediately without re-running check.sh
+    t.write("repo/.git/pulsar-check-passed", &format!("{tree2}\n"));
+    let (rc, err) = run_hook(&format!("refs/heads/main {head2} refs/heads/main {head}\n"), &[("CHECK_RC", "1")]);
+    assert_eq!(rc, 0, "{err}");
+    assert!(err.contains("already passed for main"), "{err}");
+    assert_eq!(t.read("hook-log"), "check-ran\n");
+
+    // Dirty tree on an unstamped main push is refused before running check.sh
+    std::fs::remove_file(t.p("repo/.git/pulsar-check-passed")).unwrap();
+    t.write("repo/Containerfile", "ARG FEDORA_VERSION=45\nFROM dirty\n");
+    let (rc, err) = run_hook(&format!("refs/heads/main {head2} refs/heads/main {head}\n"), &[]);
+    assert_eq!(rc, 1, "{err}");
+    assert!(err.contains("uncommitted changes"), "{err}");
 }

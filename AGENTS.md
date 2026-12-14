@@ -9,5 +9,21 @@ Every coding agent working in this repository follows these four documents:
 
 Note: the machine guide shipped inside the OS image is
 `system_files/usr/share/pulsar/AGENTS.md` (distinct from this repo's
-contributor rules). Run `./scripts/check.sh` (which runs `prose-rules` and
-`design-rules` alongside the Rust test suite) before finishing changes.
+contributor rules).
+
+## Verification before pushing or merging to main
+
+- Run `./scripts/check.sh` before finishing changes and before merging or
+  pushing to `main`. It runs shellcheck (using a Fedora container when
+  `shellcheck` is not on the host), Python compile checks, Containerfile lint,
+  XML/SVG validation, `cargo test --offline --locked` for `rust/` and
+  `build/pulsar-build/`, all `rust/pulsar-tests` targets (including
+  `prose-rules` and `design-rules`), the container tests (`driver-check`,
+  `network-sinks`, `node::`), and the CLI smoke check.
+- Never rely on bare `cargo test -p pulsar-tests --test <name>` without
+  `PULSAR_RUST_BIN` and `PULSAR_CLI`: tests that need release binaries print
+  `ok` while skipping their cases.
+- Enable the local `main` push guard once per clone:
+  `git config core.hooksPath scripts/hooks`. Feature branches push without
+  waiting; pushes to `main` reuse `.git/pulsar-check-passed` when the tree SHA
+  already passed `./scripts/check.sh`.

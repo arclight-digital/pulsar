@@ -770,10 +770,16 @@ fn setup_apps(
 
     let mut seed_ok = false;
     if has_seed {
+        use std::os::unix::fs::PermissionsExt;
         h.io.emit(&[("apps_phase", json!("seed"))]);
         h.io.say("pulsar-install-system: unpacking core desktop apps");
         match proc::call(h, &strs(&["tar", "--numeric-owner", "-xf", &show(&h.flatpak_seed), "-C", &show(&target_flatpak)])) {
-            Ok(0) => seed_ok = true,
+            Ok(0) => {
+                // Ensure /var/lib/flatpak stays world-traversable even if a
+                // seed archive recorded `.` with restrictive permissions.
+                let _ = std::fs::set_permissions(&target_flatpak, std::fs::Permissions::from_mode(0o755));
+                seed_ok = true;
+            }
             Ok(c) => h.io.say(&format!("pulsar-install-system: core app seed failed (tar exited {c}); continuing")),
             Err(Fail::Failed { msg, .. }) => h.io.say(&format!("pulsar-install-system: core app seed failed: {msg}; continuing")),
             Err(e) => return Err(e),

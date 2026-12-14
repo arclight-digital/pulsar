@@ -38,7 +38,11 @@ fn setup(name: &str) -> Inst {
     [ -n "${RUN_FAILS:-}" ] && exit 1
     printf '/usr/bin/a\tsystem_u:object_r:bin_t:s0\n/usr/lib/systemd/system-generators/systemd-clonesetup-generator\t--\tsystem_u:object_r:systemd_clonesetup_generator_exec_t:s0\n/usr/bin/b\tsystem_u:object_r:bin_t:s0\n/dev/x\t<<none>>\n' ;;
   image) [ "$2" = inspect ] && echo 1000; [ "$2" = exists ] && exit ${EXISTS_RC:-0} ;;
-  build) ctx="${@: -1}"; (cd "$ctx" && find . | sort | tr '\n' ' ') >> "$LOG"; echo >> "$LOG" ;;
+  build)
+    ctx="${@: -1}"
+    (cd "$ctx" && find . | sort | tr '\n' ' ') >> "$LOG"; echo >> "$LOG"
+    seed="$ctx/system_files.installer/usr/share/pulsar/installer/flatpak-seed/flatpak-seed.tar"
+    [ -f "$seed" ] && tar -tvf "$seed" | head -n 1 >> "$LOG" ;;
 esac
 exit 0"#,
     );
@@ -175,8 +179,11 @@ fn the_context_holds_only_what_containerfile_installer_copies_and_goes_after() {
     assert_eq!(code(&o), 0, "{}", both(&o));
     let log = i.t.log();
     assert!(log.contains(
-        "\n. ./Containerfile.installer ./flatpak-seed ./flatpak-seed/flatpak-seed.tar ./system_files ./system_files.installer ./system_files.installer/etc ./system_files.installer/etc/x.conf ./system_files/usr ./system_files/usr/share ./system_files/usr/share/pulsar ./system_files/usr/share/pulsar/installer ./system_files/usr/share/pulsar/installer/repart ./system_files/usr/share/pulsar/installer/repart/10-root.conf \n"
+        "\n. ./Containerfile.installer ./system_files ./system_files.installer ./system_files.installer/etc ./system_files.installer/etc/x.conf ./system_files.installer/usr ./system_files.installer/usr/share ./system_files.installer/usr/share/pulsar ./system_files.installer/usr/share/pulsar/installer ./system_files.installer/usr/share/pulsar/installer/flatpak-seed ./system_files.installer/usr/share/pulsar/installer/flatpak-seed/flatpak-seed.tar ./system_files/usr ./system_files/usr/share ./system_files/usr/share/pulsar ./system_files/usr/share/pulsar/installer ./system_files/usr/share/pulsar/installer/repart ./system_files/usr/share/pulsar/installer/repart/10-root.conf \n"
     ), "{log}");
+    // stage dir must be 0755 (not mkdtemp's 0700) and container gets HOME=/tmp
+    assert!(log.contains("[-e] [HOME=/tmp] [--entrypoint] [/usr/libexec/pulsar/flatpak-defaults]"), "{log}");
+    assert!(log.contains("drwxr-xr-x "), "seed tarball root must be 0755:\n{log}");
     let build = log.lines().find(|l| l.starts_with("podman [build]")).unwrap();
     assert!(build.contains("[--build-arg] [IMAGE=ghcr.io/arclight-digital/pulsar:latest] [--build-arg] [PAYLOAD_SOURCE=containers-storage:ghcr.io/arclight-digital/pulsar:latest] [--build-arg] [PAYLOAD_TARGET=ghcr.io/arclight-digital/pulsar:latest] [--build-arg] [VARIANT=vanilla] [--build-arg] [PAYLOAD_SIZE=1000]"), "{build}");
     // the context is gone at the end
@@ -406,7 +413,7 @@ fn a_payload_whose_size_or_version_cant_be_read_stops_the_build() {
 }
 
 #[test]
-fn no_flatpak_seed_skips_seeding_and_leaves_empty_seed_dir() {
+fn no_flatpak_seed_skips_seeding_and_leaves_system_files_installer_untouched() {
     let mut i = setup("no-seed");
     i.policy("0", "knows");
     let o_dir = i.out.display().to_string();
@@ -414,8 +421,7 @@ fn no_flatpak_seed_skips_seeding_and_leaves_empty_seed_dir() {
     assert_eq!(code(&o), 0, "{}", both(&o));
     let log = i.t.log();
     assert!(!log.contains("flatpak-defaults"), "{log}");
-    assert!(log.contains("./flatpak-seed ./system_files"), "{log}");
-    assert!(!log.contains("flatpak-seed.tar"), "{log}");
+    assert!(!log.contains("flatpak-seed"), "{log}");
 }
 
 #[test]

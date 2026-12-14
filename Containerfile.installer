@@ -46,7 +46,6 @@ RUN mkdir -p /boot/efi && cp -ra /usr/lib/efi/*/*/EFI /boot/efi && \
 # desktop files), so it goes on the PATH, as /usr/bin/pulsar-installer.
 COPY system_files/usr/share/pulsar/installer/repart /usr/share/pulsar/installer/repart
 COPY system_files.installer/ /
-COPY flatpak-seed/ /usr/share/pulsar/installer/flatpak-seed/
 RUN for b in pulsar-install-system pulsar-install-disk pulsar-installer; do \
       test -x "/usr/libexec/pulsar/${b}" || \
         { echo "FATAL: this image has no /usr/libexec/pulsar/${b}: it predates the installer's Rust programs, and an ISO made from it could not install" >&2; exit 1; }; \

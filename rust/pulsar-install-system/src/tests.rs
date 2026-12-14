@@ -1583,15 +1583,19 @@ fn core_seed_online_apps_and_nvidia_gl_run_after_boot_and_offline_or_partial_sti
     // link real tar into tools so core seed unpacks for real
     let real_tar = ["/usr/bin/tar", "/bin/tar"].iter().map(Path::new).find(|p| p.exists()).unwrap();
     std::os::unix::fs::symlink(real_tar, r.p("tools/tar")).unwrap();
-    // create a real seed tarball containing a sentinel file
+    // create a real seed tarball whose root dir is 0700 (as mkdtemp would make)
+    // to prove extraction still leaves /var/lib/flatpak mode 0755
+    use std::os::unix::fs::PermissionsExt;
     let seed_src = r.p("seed-src");
     std::fs::create_dir_all(seed_src.join("app/org.gnome.TextEditor")).unwrap();
     std::fs::write(seed_src.join("app/org.gnome.TextEditor/marker"), "seeded\n").unwrap();
+    std::fs::set_permissions(&seed_src, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert!(std::process::Command::new(real_tar)
         .args(["-cf", r.p("flatpak-seed.tar").to_str().unwrap(), "-C", seed_src.to_str().unwrap(), "."])
         .status()
         .unwrap()
         .success());
+    std::fs::set_permissions(&seed_src, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::write(r.p("flatpak-defaults"), "#!/bin/sh\n").unwrap();
     std::fs::write(r.p("gl-nvidia"), "#!/bin/sh\n").unwrap();
 
@@ -1603,7 +1607,9 @@ fn core_seed_online_apps_and_nvidia_gl_run_after_boot_and_offline_or_partial_sti
     assert!(ran.out.contains("\"apps_progress\""), "{}", ran.out);
     assert!(ran.calls().contains("gl-nvidia"), "{}", ran.calls());
     let marker = ran.find("/ostree/deploy/default/var/lib/flatpak/app/org.gnome.TextEditor/marker").unwrap();
-    assert_eq!(std::fs::read_to_string(marker).unwrap(), "seeded\n");
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), "seeded\n");
+    let flatpak_dir = ran.find("/ostree/deploy/default/var/lib/flatpak").unwrap();
+    assert_eq!(std::fs::metadata(&flatpak_dir).unwrap().permissions().mode() & 0o777, 0o755);
 
     // Offline: seed still unpacks, online skipped -> apps == "core_only", install still succeeds
     r.clear();

@@ -14,9 +14,11 @@
 //! another dependency with version-sensitive syntax, test it against the
 //! oldest toolchain a user might run it on.
 //!
-//! Requires: shellcheck, jq, xmllint (libxml2), python3.
+//! Requires: jq, xmllint (libxml2), python3, and shellcheck (or podman to run
+//! shellcheck in a Fedora container on hosts like Pulsar desktops that keep
+//! dev tools out of /usr/bin).
 //!
-//! Exit status: 0 when every check passed; 2 when one of those tools is
+//! Exit status: 0 when every check passed; 2 when a required host tool is
 //! missing; 1 for a check that failed with a FAIL line here; otherwise the
 //! status of the command that failed (shellcheck's, xmllint's, jq's).
 
@@ -283,6 +285,80 @@ fn fedora_version() -> String {
         .unwrap_or_default()
 }
 
+/// The image the Containerfile's rust stage is built FROM: the first
+/// `FROM <image> AS rust` line.
+fn rust_toolchain() -> Option<String> {
+    let t = std::fs::read("Containerfile").ok()?;
+    for line in t.split(|&b| b == b'\n') {
+        let l = String::from_utf8_lossy(line);
+        if let Some(img) = l.strip_prefix("FROM ").and_then(|r| r.strip_suffix(" AS rust")) {
+            if !img.is_empty() && !img.contains(' ') {
+                return Some(img.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// A skip line from `RUST_TESTS` that means a required suite variable was
+/// missing or broken (`PULSAR_RUST_BIN`, `PULSAR_CLI`, `PULSAR_GATE_BIN`),
+/// rather than a legitimate host/privilege skip.
+fn required_skip(out: &str) -> Option<&str> {
+    out.lines().find(|l| {
+        l.starts_with(RUST_SKIP_MARK)
+            && ["PULSAR_RUST_BIN", "PULSAR_CLI", "PULSAR_GATE_BIN"].iter().any(|v| l.contains(v))
+    })
+}
+
+/// Record the verified tree SHA in `<git-dir>/pulsar-check-passed` when the
+/// checkout is clean, so `scripts/hooks/pre-push` can skip re-running check.sh
+/// on a tree that just passed. Best-effort: ignored on a repo with no commit
+/// yet or a read-only `.git`.
+fn record_checked_tree(repo: &str) {
+    let git_ok = |args: &[&str]| -> bool {
+        let mut c = Command::new("git");
+        c.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        proc::output(NAME, &mut c, None).is_ok_and(|d| d.code == 0)
+    };
+    let git_out = |args: &[&str]| -> Option<String> {
+        let mut c = Command::new("git");
+        c.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        let d = proc::output(NAME, &mut c, None).ok()?;
+        (d.code == 0).then(|| String::from_utf8_lossy(&d.out).trim().to_string()).filter(|s| !s.is_empty())
+    };
+    let Some(tree) = git_out(&["rev-parse", "--verify", "-q", "HEAD^{tree}"]) else {
+        return;
+    };
+    if !git_ok(&["diff", "--quiet", "HEAD"]) || !git_ok(&["diff", "--cached", "--quiet"]) {
+        return;
+    }
+    // Untracked files under inputs that cargo or the tests read mean the
+    // working tree is not identical to HEAD^{tree}.
+    let untracked = git_out(&[
+        "ls-files",
+        "--others",
+        "--exclude-standard",
+        "--",
+        "rust",
+        "build",
+        "system_files",
+        "system_files.nvidia",
+        "system_files.installer",
+        "system_files.rpi",
+        "scripts",
+        "assets",
+        "docs",
+    ]);
+    if untracked.is_some() {
+        return;
+    }
+    let Some(git_dir) = git_out(&["rev-parse", "--git-dir"]) else {
+        return;
+    };
+    let stamp = std::path::Path::new(repo).join(git_dir).join("pulsar-check-passed");
+    let _ = std::fs::write(stamp, format!("{tree}\n"));
+}
+
 /// Rust tests run in the image's own Fedora, with the packages they need:
 /// each of `progs` from this checkout's build of rust/pulsar-tests (at
 /// /opt/rust-tests) with `args` after it (--show-output first, so a
@@ -332,11 +408,16 @@ fn body(homes: &mut Vec<String>) -> R<i32> {
     let repo = crate::default_repo();
     std::env::set_current_dir(&repo).map_err(|e| crate::io_fail(NAME, &repo, &e))?;
 
-    for tool in ["shellcheck", "jq", "xmllint", "python3"] {
+    for tool in ["jq", "xmllint", "python3"] {
         if which::which(tool).is_err() {
             warn(&format!("missing: {tool}"));
             return Err(Fail::Code(2));
         }
+    }
+    let has_shellcheck = which::which("shellcheck").is_ok();
+    if !has_shellcheck && which::which("podman").is_err() {
+        warn("missing: shellcheck");
+        return Err(Fail::Code(2));
     }
 
     say("shellcheck");
@@ -347,12 +428,35 @@ fn body(homes: &mut Vec<String>) -> R<i32> {
     if shells.len() <= SHELL_FLOOR {
         return fail(&format!("FAIL: found only {} shell scripts; is this a checkout?", shells.len()));
     }
-    let mut a = vec!["shellcheck".to_string()];
-    a.extend(shells.iter().cloned());
-    must(&a)?;
-    // Login shells source this one; its bash-only half runs only after its own
-    // BASH_VERSION check, so it is checked as bash.
-    must(&["shellcheck", "-s", "bash", "system_files/etc/profile.d/pulsar-agents.sh"])?;
+    if has_shellcheck {
+        let mut a = vec!["shellcheck".to_string()];
+        a.extend(shells.iter().cloned());
+        must(&a)?;
+        // Login shells source this one; its bash-only half runs only after its own
+        // BASH_VERSION check, so it is checked as bash.
+        must(&["shellcheck", "-s", "bash", "system_files/etc/profile.d/pulsar-agents.sh"])?;
+    } else {
+        echo("missing here: shellcheck; running it in a container");
+        let fedora = fedora_version();
+        let mut a = strings(&[
+            "podman",
+            "run",
+            "--rm",
+            "--ulimit",
+            "core=0",
+            "--security-opt",
+            "label=disable",
+            "-v",
+            &format!("{repo}:/opt/pulsar:ro"),
+            &format!("registry.fedoraproject.org/fedora:{fedora}"),
+            "bash",
+            "-c",
+            "dnf5 install -y -q ShellCheck >/dev/null && cd /opt/pulsar && shellcheck \"$@\" && shellcheck -s bash system_files/etc/profile.d/pulsar-agents.sh",
+            "shellcheck",
+        ]);
+        a.extend(shells.iter().cloned());
+        must(&a)?;
+    }
     echo(&format!("shellcheck: {} scripts, clean", shells.len()));
 
     say("compile-check the Python");
@@ -469,6 +573,95 @@ fn body(homes: &mut Vec<String>) -> R<i32> {
     echo(&format!("release programs: {rust_bin}"));
     let cli = format!("{rust_bin}/pulsar");
 
+    // Crate-level tests across rust/ and build/pulsar-build/, run in the same
+    // pinned toolchain container that Containerfile's rust and pulsar-build
+    // stages run, with persistent incremental caches under rust/target/.
+    if std::path::Path::new("rust/Cargo.toml").is_file() {
+        say("workspace Rust tests (rust/ and build/pulsar-build)");
+        let Some(toolchain) = rust_toolchain() else {
+            return fail("FAIL: workspace cargo test needs a rust stage in Containerfile");
+        };
+        if which::which("podman").is_err() {
+            return fail("FAIL: workspace cargo test needs podman");
+        }
+        let mut exists = proc::command(&["podman", "image", "exists", &toolchain]);
+        exists.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        if proc::output(NAME, &mut exists, None)?.code != 0 {
+            echo(&format!("pulling {toolchain}"));
+            must(&["podman", "pull", "-q", "--retry", "5", "--retry-delay", "10s", &toolchain])?;
+        }
+        let cargo_target = format!("{repo}/rust/target/check-cargo");
+        std::fs::create_dir_all(&cargo_target).map_err(|e| crate::io_fail(NAME, &cargo_target, &e))?;
+        let mut c = proc::command(&[
+            "podman",
+            "run",
+            "--rm",
+            "--pull=never",
+            "--network",
+            "none",
+            "--ulimit",
+            "core=0",
+            "--security-opt",
+            "label=disable",
+            "-v",
+            &format!("{repo}/rust:/src:ro"),
+            "-v",
+            &format!("{cargo_target}:/target"),
+            "-e",
+            "CARGO_HOME=/tmp/cargo",
+            "-e",
+            "CARGO_TARGET_DIR=/target",
+            "-w",
+            "/src",
+            &toolchain,
+            "timeout",
+            "1200",
+            "cargo",
+            "test",
+            "--offline",
+            "--locked",
+        ]);
+        c.stdin(Stdio::null());
+        if proc::output(NAME, &mut c, None)?.code != 0 {
+            return fail("FAIL: workspace cargo test (rust/)");
+        }
+        if std::path::Path::new("build/pulsar-build/Cargo.toml").is_file() {
+            let pb_target = format!("{repo}/rust/target/check-pulsar-build");
+            std::fs::create_dir_all(&pb_target).map_err(|e| crate::io_fail(NAME, &pb_target, &e))?;
+            let mut c = proc::command(&[
+                "podman",
+                "run",
+                "--rm",
+                "--pull=never",
+                "--network",
+                "none",
+                "--ulimit",
+                "core=0",
+                "--security-opt",
+                "label=disable",
+                "-v",
+                &format!("{repo}/build/pulsar-build:/src:ro"),
+                "-v",
+                &format!("{pb_target}:/target"),
+                "-e",
+                "CARGO_HOME=/tmp/cargo",
+                "-e",
+                "CARGO_TARGET_DIR=/target",
+                "-w",
+                "/src",
+                &toolchain,
+                "cargo",
+                "test",
+                "--offline",
+                "--locked",
+            ]);
+            c.stdin(Stdio::null());
+            if proc::output(NAME, &mut c, None)?.code != 0 {
+                return fail("FAIL: pulsar-build cargo test (build/pulsar-build/)");
+            }
+        }
+    }
+
     // The repository's tests (rust/pulsar-tests), built the same way and
     // kept under the same key: scripts/rust-tests prints the
     // folder, built first in the toolchain if it isn't there. root-check
@@ -546,11 +739,20 @@ fn body(homes: &mut Vec<String>) -> R<i32> {
             let mut b = a.clone();
             b.extend(strings(&[
                 &format!("{tests}/{p}"),
+                "--show-output",
                 &format!("--test-threads={}", RUST_THREADS),
                 "--skip",
                 RUST_NODE,
             ]));
-            if proc::call(NAME, &b)? != 0 {
+            let (c, raw) = proc::merged(NAME, &b)?;
+            let out = String::from_utf8_lossy(&raw).trim_end_matches('\n').to_string();
+            if !out.is_empty() {
+                echo(&out);
+            }
+            if c != 0 {
+                failed.push(*p);
+            } else if let Some(line) = required_skip(&out) {
+                warn(&format!("FAIL: {p} skipped a required suite test: {line}"));
                 failed.push(*p);
             }
         }
@@ -663,6 +865,41 @@ fn body(homes: &mut Vec<String>) -> R<i32> {
         return fail("FAIL: the node tests need podman to run them in a container");
     }
 
+    // On hosts without shellcheck (such as a stock Pulsar desktop), pulsar's
+    // generated-shim shellcheck case skipped above; run it as nobody in the
+    // image's own Fedora with ShellCheck installed.
+    if !has_shellcheck {
+        say("generated shim shellcheck test, with shellcheck");
+        let fedora = fedora_version();
+        let script = "\n    dnf5 install -y -q ShellCheck jq git python3 util-linux >/dev/null &&\n    home=$(mktemp -d -p /var/tmp) && chown 65534:65534 \"$home\" &&\n    cd /opt/pulsar && setpriv --reuid=65534 --regid=65534 --clear-groups env HOME=\"$home\" TMPDIR=\"$home\" PULSAR_CLI=/opt/release-programs/pulsar PULSAR_TESTS_REPO=/opt/pulsar /opt/rust-tests/pulsar --show-output --test-threads=1 the_generated_shim_is_clean_posix_sh";
+        let a = strings(&[
+            "podman",
+            "run",
+            "--rm",
+            "--ulimit",
+            "core=0",
+            "--security-opt",
+            "label=disable",
+            "-v",
+            &format!("{repo}:/opt/pulsar:ro"),
+            "-v",
+            &format!("{tests}:/opt/rust-tests:ro"),
+            "-v",
+            &format!("{rust_bin}:/opt/release-programs:ro"),
+            &format!("registry.fedoraproject.org/fedora:{fedora}"),
+            "bash",
+            "-c",
+            script,
+        ]);
+        let (c, raw) = proc::merged(NAME, &a)?;
+        let out = String::from_utf8_lossy(&raw).trim_end_matches('\n').to_string();
+        echo(&out);
+        let any_ran = out.split('\n').any(|l| l.starts_with("test ") && l.ends_with(" ... ok"));
+        if c != 0 || skipped(&out) || !any_ran {
+            return fail("FAIL: shellcheck shim test failed, skipped, or did not run");
+        }
+    }
+
     // The CLI must behave on a machine that is not a Pulsar system: no bootc, no
     // rpm-ostree, no sched_ext. Asserted rather than assumed, because "works on
     // my laptop" is how the jq bug reached main. The CLI is this checkout's
@@ -691,6 +928,8 @@ fn body(homes: &mut Vec<String>) -> R<i32> {
         return fail("pulsar manifest succeeded on a host with no manifest");
     }
     echo("ok");
+
+    record_checked_tree(&repo);
 
     say("all checks passed");
     Ok(0)

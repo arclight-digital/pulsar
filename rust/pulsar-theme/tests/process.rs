@@ -146,11 +146,36 @@ fn ctrl_c_while_a_command_runs_ends_the_run_and_the_command() {
     let (st, err) = finish_within(child, 20);
     assert_eq!(st.signal(), Some(libc::SIGINT));
     assert_eq!(err, "");
-    // the command is gone too: nothing is left in the group
-    while unsafe { libc::kill(-group, 0) } == 0 {
+    // the command is gone too: nothing live is left in the group (a child
+    // terminated inside a container whose PID 1 does not reap orphans stays as
+    // a zombie, and kill(-group, 0) still answers 0 while it does).
+    while group_has_live_process(group) {
         assert!(started.elapsed() < Duration::from_secs(20), "the command outlived the run");
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+fn group_has_live_process(group: libc::pid_t) -> bool {
+    if unsafe { libc::kill(-group, 0) } != 0 {
+        return false;
+    }
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return true;
+    };
+    for entry in entries.flatten() {
+        let Some(pid) = entry.file_name().to_str().and_then(|s| s.parse::<libc::pid_t>().ok()) else {
+            continue;
+        };
+        if unsafe { libc::getpgid(pid) } != group {
+            continue;
+        }
+        let is_zombie = std::fs::read_to_string(format!("/proc/{pid}/status"))
+            .is_ok_and(|s| s.lines().any(|l| l.starts_with("State:\tZ")));
+        if !is_zombie {
+            return true;
+        }
+    }
+    false
 }
 
 /// A command with a timeout (gdbus, 5 s) whose own child keeps its output

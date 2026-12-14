@@ -1892,10 +1892,17 @@ fn a_term_stops_the_command_the_vanilla_ship_is_running_and_ends_the_build_by_it
     let o = child.wait_with_output().unwrap();
     assert_eq!(o.status.signal(), Some(libc::SIGTERM), "{}", String::from_utf8_lossy(&o.stderr));
     assert!(!String::from_utf8_lossy(&o.stderr).contains("failed"), "{}", String::from_utf8_lossy(&o.stderr));
-    // SAFETY: signal 0 only asks whether the process is there.
+    // SAFETY: signal 0 only asks whether the process is there. Inside a
+    // container whose PID 1 (timeout or /bin/sh) does not reap orphaned
+    // children until it exits, a terminated child stays as a zombie (State: Z)
+    // and kill(pid, 0) still answers 0.
     let gone = (0..200).any(|_| {
         std::thread::sleep(std::time::Duration::from_millis(10));
-        (unsafe { libc::kill(ship, 0) }) != 0
+        if (unsafe { libc::kill(ship, 0) }) != 0 {
+            return true;
+        }
+        std::fs::read_to_string(format!("/proc/{ship}/status"))
+            .is_ok_and(|s| s.lines().any(|l| l.starts_with("State:\tZ")))
     });
     if !gone {
         // SAFETY: the sleep this test's stand-in started.

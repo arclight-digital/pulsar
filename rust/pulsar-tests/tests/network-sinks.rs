@@ -74,11 +74,6 @@ fn setup() -> Option<Env> {
         "context.properties = {\n    module.raop = false\n    module.x11.bell = false\n    module.jackdbus-detect = false\n    module.portal = false\n}\n",
     )
     .expect("conf");
-    std::fs::write(
-        wpc.join("90-test.conf"),
-        "wireplumber.profiles = {\n  main = {\n    hardware.audio = disabled\n    hardware.bluetooth = disabled\n    hardware.video-capture = disabled\n  }\n}\n",
-    )
-    .expect("conf");
     // five seconds of silence: 48 kHz, two channels, 16 bit
     let data_len: u32 = 48000 * 4 * 5;
     let mut wav = Vec::new();
@@ -140,6 +135,23 @@ impl Env {
         } else {
             "/usr/share".into()
         };
+        // On a Pulsar host /usr/share already carries Pulsar's shipped hook,
+        // so the baseline test explicitly disables it in the test profile.
+        let disable_host_hook = !shipped
+            && std::path::Path::new("/usr/share/wireplumber/wireplumber.conf.d/60-pulsar-network-sinks.conf").exists();
+        let extra = if disable_host_hook {
+            "    custom.pulsar-network-sinks = disabled\n"
+        } else {
+            ""
+        };
+        let wpc = self.t.join("home/.config/wireplumber/wireplumber.conf.d");
+        std::fs::write(
+            wpc.join("90-test.conf"),
+            format!(
+                "wireplumber.profiles = {{\n  main = {{\n    hardware.audio = disabled\n    hardware.bluetooth = disabled\n    hardware.video-capture = disabled\n{extra}  }}\n}}\n"
+            ),
+        )
+        .expect("conf");
         self.pw = Some(self.daemon("pipewire", "pipewire.log", None));
         assert!(self.wait_for(|e| e.tool("pw-cli", &["info", "0"]).0), "timed out waiting for: pw-cli info 0");
         self.wp = Some(self.daemon("wireplumber", "wireplumber.log", Some("2,s-pulsar-network-sinks:5")));

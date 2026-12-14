@@ -100,8 +100,12 @@ Pulsar inherits what Fedora and GNOME ship and owns only what it has to.
 - A carried patch names the upstream change it comes from and the release
   that removes it.
 
-Nothing stands between a commit and `main`, and `main` goes out with the
-next nightly. Before you push, run the thing you changed:
+`main` goes out with the next nightly. Run `./scripts/check.sh` before pushing
+(it checks shell scripts, Containerfiles, XML/SVG, `cargo test --offline --locked`
+across `rust/` and `build/pulsar-build/`, and all repository tests), and enable
+the local `main` pre-push hook once per clone with
+`git config core.hooksPath scripts/hooks`. Also run the specific thing you
+changed:
 
 | What changed | How to run it |
 |---|---|

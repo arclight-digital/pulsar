@@ -33,8 +33,14 @@ fn a_missing_tool_is_status_2() {
     let (rc, out, err) = t.run(&["check"], "repo", &[("PULSAR_GATE_REPO", repo.as_str())]);
     assert_eq!((rc, out.as_str(), err.as_str()), (2, "", "missing: jq\n"));
     assert!(!t.p("calls").exists(), "{}", t.read("calls"));
-    // with jq there too it goes on, to the git this PATH has none of
+    // missing shellcheck with no podman to fall back to is still status 2
     t.stub("jq", "#!/bin/sh\necho \"$0 $*\" >> \"$T/calls\"\n");
+    std::fs::remove_file(t.p("bin/shellcheck")).unwrap();
+    let (rc, out, err) = t.run(&["check"], "repo", &[("PULSAR_GATE_REPO", repo.as_str())]);
+    assert_eq!((rc, out.as_str(), err.as_str()), (2, "", "missing: shellcheck\n"));
+    assert!(!t.p("calls").exists(), "{}", t.read("calls"));
+    // with shellcheck back too it goes on, to the git this PATH has none of
+    t.stub("shellcheck", "#!/bin/sh\necho \"$0 $*\" >> \"$T/calls\"\n");
     let (rc, out, err) = t.run(&["check"], "repo", &[("PULSAR_GATE_REPO", repo.as_str())]);
     assert_eq!((rc, out.as_str()), (1, "\n==> shellcheck\n"), "{err}");
     assert!(err.starts_with("check: git: "), "{err}");
