@@ -8,6 +8,7 @@ pub mod launcher;
 pub mod rail;
 pub mod sourceview;
 pub mod status;
+pub mod term;
 pub mod widgets;
 pub mod win;
 

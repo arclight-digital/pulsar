@@ -787,3 +787,58 @@ fn sidebar_filter_and_short_agent_tags() {
     // combined query + waiting-only
     assert!(model::filter_groups(groups, "sidebar", true).is_empty());
 }
+
+#[test]
+fn terminal_links_file_uris_shell_quoting_zoom_highlight_and_keys() {
+    // Link normalization: safe schemes, www. prefix, balanced parens, trailing punctuation, unsafe rejection.
+    assert_eq!(logic::normalize_link("https://getpulsar.dev/docs."), Some("https://getpulsar.dev/docs".into()));
+    assert_eq!(
+        logic::normalize_link("https://en.wikipedia.org/wiki/Rust_(programming_language))"),
+        Some("https://en.wikipedia.org/wiki/Rust_(programming_language)".into())
+    );
+    assert_eq!(logic::normalize_link("www.example.com/a,b;"), Some("https://www.example.com/a,b".into()));
+    assert_eq!(logic::normalize_link("file:///tmp/a%20b.rs#L10-L20"), Some("file:///tmp/a%20b.rs#L10-L20".into()));
+    assert_eq!(logic::normalize_link("mailto:dev@arclight.build."), Some("mailto:dev@arclight.build".into()));
+    assert_eq!(logic::normalize_link("javascript:alert(1)"), None);
+    assert_eq!(logic::normalize_link("https://example.com\nfoo"), None);
+    assert_eq!(logic::normalize_link("mailto:nope"), None);
+
+    // file:// fragment stripping and percent-decoding for FileLauncher.
+    assert_eq!(
+        logic::file_uri_path("file:///var/home/proto/my%20file.rs#L10-L20").as_deref(),
+        Some(std::path::Path::new("/var/home/proto/my file.rs"))
+    );
+    assert_eq!(logic::file_uri_path("https://getpulsar.dev"), None);
+
+    // Shell path quoting for drag-and-drop.
+    let quoted = logic::shell_quote_paths(&[
+        std::path::PathBuf::from("/tmp/plain_file-1.png"),
+        std::path::PathBuf::from("/tmp/my shot's 1.png"),
+    ]);
+    assert_eq!(quoted, "/tmp/plain_file-1.png '/tmp/my shot'\\''s 1.png' ");
+    assert_eq!(logic::shell_quote_paths(&[]), "");
+
+    // Font zoom bounds and snapping back to 1.0.
+    let up = logic::zoom_scale(1.0, 1);
+    assert!(up > 1.05 && up < 1.15, "{up}");
+    assert_eq!(logic::zoom_scale(up, -1), 1.0);
+    assert_eq!(logic::zoom_scale(2.9, 5), 3.0);
+    assert_eq!(logic::zoom_scale(0.6, -5), 0.5);
+    assert_eq!(logic::zoom_scale(1.8, 0), 1.0);
+
+    // Highlight color blending and search pattern escaping.
+    assert_eq!(logic::blend_hex("#000000", "#ffffff", 0.5).as_deref(), Some("#808080"));
+    assert_eq!(logic::blend_hex("bad", "#ffffff", 0.5), None);
+    assert_eq!(logic::build_search_pattern("a.b[0]", false), r"a\.b\[0\]");
+    assert_eq!(logic::build_search_pattern("a.b[0]", true), "a.b[0]");
+
+    // Zoom and find keys do not collide with Filter (Ctrl+Shift+F) or agent Ctrl+F.
+    let mut scrolled = false;
+    assert_eq!(logic::term_key(keys::EQUAL, 0x3d, keys::CONTROL, &mut scrolled), TermKey::ZoomIn);
+    assert_eq!(logic::term_key(keys::PLUS, 0x2b, keys::CONTROL | keys::SHIFT, &mut scrolled), TermKey::ZoomIn);
+    assert_eq!(logic::term_key(keys::MINUS, 0x2d, keys::CONTROL, &mut scrolled), TermKey::ZoomOut);
+    assert_eq!(logic::term_key(keys::ZERO, 0x30, keys::CONTROL, &mut scrolled), TermKey::ZoomReset);
+    assert_eq!(logic::term_key(keys::LF, 0x66, keys::CONTROL | keys::ALT, &mut scrolled), TermKey::Find);
+    assert_eq!(logic::term_key(keys::F, 0x46, keys::CONTROL | keys::SHIFT, &mut scrolled), TermKey::Pass);
+    assert_eq!(logic::term_key(keys::LF, 0x66, keys::CONTROL, &mut scrolled), TermKey::Pass);
+}

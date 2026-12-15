@@ -20,6 +20,7 @@ use gtk4 as gtk;
 use libadwaita as adw;
 use pulsar_agents::app::rail::Rail;
 use pulsar_agents::app::sourceview;
+use pulsar_agents::app::term;
 use pulsar_agents::app::widgets::{set_class, SessionIcon};
 use pulsar_agents::app::win::{term_menu, Agents};
 use pulsar_agents::logic::keys;
@@ -318,27 +319,121 @@ fn a_terminals_right_click_menu_copy_once_something_is_selected_paste_select_all
     let actions = term_menu(&shell, true);
     let win = gtk::Window::builder().child(&shell).build();
     win.present();
-    pump();
+    assert!(until(|| shell.width() > 0 && shell.height() > 0), "shell never allocated");
     assert_eq!(menu_items(&agent), ["term.copy", "term.paste"]);
-    assert_eq!(menu_items(&shell), ["term.copy", "term.paste", "term.select-all"]);
+    assert_eq!(menu_items(&shell), ["term.copy", "term.paste", "term.select-all", "term.clear"]);
     let copy = actions.lookup_action("copy").unwrap();
     assert!(!copy.is_enabled());
+    let drew = Rc::new(std::cell::Cell::new(false));
+    let d_flag = drew.clone();
+    shell.connect_contents_changed(move |_| d_flag.set(true));
     shell.feed(b"hello there\r\n");
-    pump();
+    assert!(until(|| drew.get()), "shell never emitted contents-changed");
     shell.select_all();
-    pump();
-    assert!(copy.is_enabled());
+    assert!(until(|| copy.is_enabled()), "copy action never enabled after select_all");
     shell.unselect_all();
-    pump();
-    assert!(!copy.is_enabled());
+    assert!(until(|| !copy.is_enabled()), "copy action stayed enabled after unselect_all");
     win.destroy();
-    // the app's own terminals have it: an agent's, and a shell tab's
+    // the app's own terminals have it: an agent's, and a shell tab's (with Find, hyperlinks, scrollback, zoom)
     e.sessions("[]");
     let a = e.window();
     let t = a.terminal("a");
     let s = a.shell_start(&json::from_str::<Value>(&format!(r#"{{"name": "a", "dir": "{}"}}"#, e.home())).unwrap());
-    assert_eq!((menu_items(&t.t), menu_items(&s.t)), (vec!["term.copy".to_string(), "term.paste".into()], vec!["term.copy".to_string(), "term.paste".into(), "term.select-all".into()]));
+    assert_eq!(
+        (menu_items(&t.t), menu_items(&s.t)),
+        (
+            vec!["term.copy".to_string(), "term.paste".into(), "term.find".into()],
+            vec!["term.copy".to_string(), "term.paste".into(), "term.find".into(), "term.select-all".into(), "term.clear".into()]
+        )
+    );
+    assert!(t.t.property::<bool>("allow-hyperlink"));
+    assert!(s.t.property::<bool>("allow-hyperlink"));
+    assert_eq!(s.t.scrollback_lines(), 100_000);
+    // zoom applies across both agent and shell terminals, and resets cleanly
+    a.zoom(1);
+    assert!(t.t.font_scale() > 1.05 && s.t.font_scale() > 1.05);
+    a.zoom(0);
+    assert_eq!((t.t.font_scale(), s.t.font_scale()), (1.0, 1.0));
+    // find bar opens and closes cleanly
+    t.find.open();
+    assert!(t.find.revealer.reveals_child());
+    t.find.entry.set_text("hello");
+    t.find.close();
+    assert!(!t.find.revealer.reveals_child());
     a.window.destroy();
+}
+
+fn a_terminals_hyperlinks_regex_urls_search_and_osc_progress_work_in_vte(_e: &Env) {
+    use vte4::prelude::*;
+    let vt = vte4::Terminal::builder().hexpand(true).vexpand(true).build();
+    term::configure_vte(&vt);
+    let find = term::TermFind::new(&vt);
+    let progress = gtk::ProgressBar::builder().css_classes(["term-progress"]).visible(false).build();
+    let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
+    root.append(&progress);
+    root.append(&find.revealer);
+    root.append(&vt);
+    let win = gtk::Window::builder().default_width(800).default_height(400).css_classes(["pulsar-agents"]).child(&root).build();
+    win.present();
+    assert!(until(|| vt.width() > 0 && vt.height() > 0), "vt never allocated");
+
+    let drew = Rc::new(std::cell::Cell::new(false));
+    let d_flag = drew.clone();
+    vt.connect_contents_changed(move |_| d_flag.set(true));
+    let pb = progress.clone();
+    vt.connect_termprop_changed(None, move |term, prop| {
+        if prop.starts_with("vte.progress.") {
+            term::update_progress(&pb, term);
+        }
+    });
+    vt.feed(
+        concat!(
+            "\x1b]8;;https://getpulsar.dev\x1b\\Pulsar site\x1b]8;;\x1b\\\r\n",
+            "https://example.com/docs/path\r\n",
+            "www.example.org/guide\r\n",
+            "\x1b]8;;file:///tmp/demo.rs#L10-L20\x1b\\demo.rs\x1b]8;;\x1b\\\r\n",
+        )
+        .as_bytes(),
+    );
+    assert!(until(|| drew.get()), "vt never emitted contents-changed");
+    let t0 = Instant::now();
+    until(|| t0.elapsed() >= Duration::from_millis(60));
+
+    // Widget coordinates include .pulsar-agents vte-terminal { padding: 8px 14px }.
+    let (pad_x, pad_y) = (14.0, 8.0);
+    let cw = vt.char_width().max(1) as f64;
+    let ch = vt.char_height().max(1) as f64;
+    assert_eq!(term::link_at(&vt, pad_x + cw * 3.5, pad_y + ch * 0.5).as_deref(), Some("https://getpulsar.dev"));
+    assert_eq!(term::link_at(&vt, pad_x + cw * 10.5, pad_y + ch * 1.5).as_deref(), Some("https://example.com/docs/path"));
+    assert_eq!(term::link_at(&vt, pad_x + cw * 8.5, pad_y + ch * 2.5).as_deref(), Some("https://www.example.org/guide"));
+    assert_eq!(term::link_at(&vt, pad_x + cw * 2.5, pad_y + ch * 3.5).as_deref(), Some("file:///tmp/demo.rs#L10-L20"));
+
+    // Inline search finds matching text and marks misses with .find-miss
+    find.open();
+    assert!(find.revealer.reveals_child());
+    find.entry.set_text("example");
+    find.apply(true);
+    assert!(!find.entry.has_css_class("find-miss"));
+    find.find_next();
+    assert!(!find.entry.has_css_class("find-miss"));
+    find.entry.set_text("definitely-not-present-xyz");
+    find.apply(true);
+    assert!(find.entry.has_css_class("find-miss"));
+    find.close();
+    assert!(!find.revealer.reveals_child());
+    assert!(!find.entry.has_css_class("find-miss"));
+
+    // OSC 9;4 progress reporting via VTE 0.80 termprop-changed signal
+    vt.feed(b"\x1b]9;4;1;42\x1b\\");
+    assert!(until(|| progress.is_visible() && (progress.fraction() - 0.42).abs() < 0.01), "active progress not applied");
+    vt.feed(b"\x1b]9;4;2;75\x1b\\");
+    assert!(until(|| progress.is_visible() && progress.has_css_class("error") && (progress.fraction() - 0.75).abs() < 0.01), "error progress not applied");
+    vt.feed(b"\x1b]9;4;4;50\x1b\\");
+    assert!(until(|| progress.is_visible() && progress.has_css_class("paused") && (progress.fraction() - 0.50).abs() < 0.01), "paused progress not applied");
+    vt.feed(b"\x1b]9;4;0\x1b\\");
+    assert!(until(|| !progress.is_visible()), "clear progress not applied");
+
+    win.destroy();
 }
 
 fn a_rows_classes_are_touched_only_when_its_state_changes_so_a_poll_doesnt_restyle_every_row(_e: &Env) {
@@ -675,6 +770,7 @@ fn main() {
         ("the Changes rail shows only the newest answer ...", the_changes_rail_shows_only_the_newest_answer_an_earlier_scopes_file_list_or_an_earlier_files_diff_that_answers_late_is_dropped),
         ("the app: a renamed session's icon ...", the_app_a_renamed_sessions_icon_comes_from_its_icon_seed_else_its_name),
         ("a terminal's right-click menu ...", a_terminals_right_click_menu_copy_once_something_is_selected_paste_select_all_only_in_a_shell_which_keeps_its_own_scrollback),
+        ("a terminal's hyperlinks, regex URLs, search, and OSC 9;4 progress work in VTE ...", a_terminals_hyperlinks_regex_urls_search_and_osc_progress_work_in_vte),
         ("a row's classes are touched only when its state changes ...", a_rows_classes_are_touched_only_when_its_state_changes_so_a_poll_doesnt_restyle_every_row),
         ("the shell panel: a hidden shell ... marks its tab ...", the_shell_panel_a_hidden_shell_that_finishes_a_command_or_rings_marks_its_tab_and_the_button_looking_clears_it),
         ("the shell panel is shown or hidden per session ...", the_shell_panel_is_shown_or_hidden_per_session_as_you_left_it_there_the_sessions_own_focus_stands_on_switching),

@@ -9,6 +9,7 @@ use super::inbox::Inbox;
 use super::launcher::Launcher;
 use super::rail::Rail;
 use super::status::StatusBar;
+use super::term::{self, TermFind};
 use super::widgets::{drop_gap, kids, session_menu, set_class, HeaderTitle, ListRow, ProjectRow, SessionRow};
 use adw::prelude::*;
 use glib::translate::IntoGlib;
@@ -34,6 +35,9 @@ pub type W = Weak<Agents>;
 /// A terminal of the app's: a session's (the agent's view) or a shell tab's
 pub struct Term {
     pub t: vte4::Terminal,
+    pub container: gtk::Widget,
+    pub find: Rc<TermFind>,
+    pub progress: gtk::ProgressBar,
     pub name: String,
     pub dead: Cell<bool>,
     pub started: i64,
@@ -60,48 +64,13 @@ pub fn monotonic() -> f64 {
     glib::monotonic_time() as f64 / 1e6
 }
 
-/// The right-click menu of a terminal: Copy (with a selection), Paste, and,
-/// where the terminal keeps its own scrollback (a shell), Select All. An
-/// agent's terminal shows only the screen of tmux's view, so selecting all
-/// of it would look like the whole conversation and isn't.
+/// The right-click menu of a terminal: dynamic Open Link / Copy Link when
+/// clicking a hyperlink or URL, Copy (with a selection), Paste, and (in a
+/// shell) Select All and Clear. An agent's terminal shows only the screen of
+/// tmux's view, so selecting all of it would look like the whole conversation
+/// and isn't.
 pub fn term_menu(t: &vte4::Terminal, select_all: bool) -> gio::SimpleActionGroup {
-    let group = gio::SimpleActionGroup::new();
-    let copy = gio::SimpleAction::new("copy", None);
-    copy.set_enabled(false);
-    let tt = t.downgrade();
-    copy.connect_activate(move |_, _| {
-        if let Some(t) = tt.upgrade() {
-            t.copy_clipboard_format(vte4::Format::Text)
-        }
-    });
-    let c = copy.clone();
-    t.connect_selection_changed(move |term| c.set_enabled(term.has_selection()));
-    let paste = gio::SimpleAction::new("paste", None);
-    let tt = t.downgrade();
-    paste.connect_activate(move |_, _| {
-        if let Some(t) = tt.upgrade() {
-            t.paste_clipboard()
-        }
-    });
-    group.add_action(&copy);
-    group.add_action(&paste);
-    let menu = gio::Menu::new();
-    menu.append(Some("Copy"), Some("term.copy"));
-    menu.append(Some("Paste"), Some("term.paste"));
-    if select_all {
-        let every = gio::SimpleAction::new("select-all", None);
-        let tt = t.downgrade();
-        every.connect_activate(move |_, _| {
-            if let Some(t) = tt.upgrade() {
-                t.select_all()
-            }
-        });
-        group.add_action(&every);
-        menu.append(Some("Select All"), Some("term.select-all"));
-    }
-    t.insert_action_group("term", Some(&group));
-    t.set_context_menu_model(Some(&menu));
-    group
+    term::build_menu(t, select_all, None)
 }
 
 pub struct Agents {
@@ -195,6 +164,8 @@ pub struct Agents {
     pub shell_placed: Cell<bool>,
     pub lock_bus: RefCell<Option<gio::DBusConnection>>,
     pub fade_in: adw::TimedAnimation,
+    pub font_scale: Cell<f64>,
+    pub iface_settings: Option<gio::Settings>,
 }
 
 macro_rules! weak {
@@ -417,8 +388,12 @@ impl Agents {
         // per session, kept while the app runs), as an editor's terminal
         // panel (a tab view of shells per session: tabs, as an editor's has)
         let shell_stack = gtk::Stack::builder().vexpand(true).hhomogeneous(false).vhomogeneous(false).build();
+        let find_shell = gtk::Button::builder().icon_name("edit-find-symbolic").tooltip_text("Find in shell (Ctrl+Alt+F)").css_classes(["flat"]).build();
         let new_tab = gtk::Button::builder().icon_name("list-add-symbolic").tooltip_text("New shell (Ctrl+Shift+`)").css_classes(["flat"]).build();
-        let shell_tabs = adw::TabBar::builder().autohide(false).end_action_widget(&new_tab).css_classes(["shell-tabs"]).build();
+        let shell_actions = gtk::Box::builder().spacing(2).build();
+        shell_actions.append(&find_shell);
+        shell_actions.append(&new_tab);
+        let shell_tabs = adw::TabBar::builder().autohide(false).end_action_widget(&shell_actions).css_classes(["shell-tabs"]).build();
         let shell_box = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["shell-panel"]).visible(false).build();
         shell_box.append(&shell_tabs);
         shell_box.append(&shell_stack);
@@ -668,6 +643,14 @@ impl Agents {
                 }
             }
         });
+        find_shell.connect_clicked({
+            let me = me.clone();
+            move |_| {
+                if let Some(a) = me.upgrade() {
+                    a.open_shell_find()
+                }
+            }
+        });
         new_tab.connect_clicked({
             let me = me.clone();
             move |_| {
@@ -697,6 +680,11 @@ impl Agents {
             let f = fade_in.clone();
             move |_| f.play()
         });
+
+        let font_scale = logic::clamp_font_scale(
+            state.get("font_scale").and_then(Value::as_f64).unwrap_or(1.0),
+        );
+        let iface_settings = term::system_monospace_settings();
 
         Agents {
             window,
@@ -783,10 +771,20 @@ impl Agents {
             shell_placed: Cell::new(false),
             lock_bus: RefCell::new(None),
             fade_in,
+            font_scale: Cell::new(font_scale),
+            iface_settings,
         }
     }
 
     fn init(self: &Rc<Self>) {
+        let me = self.me.clone();
+        if let Some(ref iface) = self.iface_settings {
+            iface.connect_changed(Some("monospace-font-name"), move |_, _| {
+                if let Some(a) = me.upgrade() {
+                    a.apply_fonts();
+                }
+            });
+        }
         let simple: Vec<(&str, Box<dyn Fn(&Rc<Agents>)>)> = vec![
             ("stop", Box::new(|a| a.stop_session(None))),
             ("rename", Box::new(|a| a.rename(None))),
@@ -1303,7 +1301,7 @@ impl Agents {
         for n in dead_terms {
             let t = self.terms.borrow_mut().remove(&n);
             if let Some(t) = t {
-                self.term_stack.remove(&t.t);
+                self.term_stack.remove(&t.container);
             }
         }
         let dead_shells: Vec<String> = self.shells.borrow().keys().filter(|n| gone(n)).cloned().collect();
@@ -1955,7 +1953,7 @@ impl Agents {
         let t = self.terms.borrow().get(name).cloned();
         match t {
             Some(t) if !t.dead.get() && s.get("lingering").and_then(Value::as_bool) != Some(true) => {
-                self.term_stack.set_visible_child(&t.t);
+                self.term_stack.set_visible_child(&t.container);
                 t.t.grab_focus();
             }
             _ if s.get_str("state") != Some("ended") => {
@@ -2072,10 +2070,44 @@ impl Agents {
         }
     }
 
-    fn new_term(name: &str, t: vte4::Terminal, select_all: bool) -> Rc<Term> {
-        let menu_actions = term_menu(&t, select_all);
+    fn new_term(&self, name: &str, t: vte4::Terminal, select_all: bool) -> Rc<Term> {
+        term::configure_vte(&t);
+        term::setup_interaction(&t);
+        term::apply_system_font(self.iface_settings.as_ref(), &t);
+        t.set_font_scale(self.font_scale.get());
+
+        let progress = gtk::ProgressBar::builder().css_classes(["term-progress"]).visible(false).can_target(false).build();
+        let find = TermFind::new(&t);
+        let f_cb = Rc::downgrade(&find);
+        let menu_actions = term::build_menu(
+            &t,
+            select_all,
+            Some(Rc::new(move || {
+                if let Some(f) = f_cb.upgrade() {
+                    f.open();
+                }
+            })),
+        );
+
+        let outer = gtk::Box::builder().orientation(gtk::Orientation::Vertical).hexpand(true).vexpand(true).build();
+        outer.append(&progress);
+        outer.append(&find.revealer);
+        if select_all {
+            // Shell tabs keep their own 100k scrollback, so attach a vertical scrollbar beside VTE.
+            let row = gtk::Box::builder().orientation(gtk::Orientation::Horizontal).hexpand(true).vexpand(true).build();
+            let sb = gtk::Scrollbar::new(gtk::Orientation::Vertical, t.vadjustment().as_ref());
+            row.append(&t);
+            row.append(&sb);
+            outer.append(&row);
+        } else {
+            outer.append(&t);
+        }
+
         Rc::new(Term {
             t,
+            container: outer.upcast(),
+            find,
+            progress,
             name: name.to_string(),
             dead: Cell::new(false),
             started: Agents::now(),
@@ -2100,10 +2132,10 @@ impl Agents {
     pub fn terminal(&self, name: &str) -> Rc<Term> {
         let old = self.terms.borrow_mut().remove(name);
         if let Some(old) = old {
-            self.term_stack.remove(&old.t);
+            self.term_stack.remove(&old.container);
         }
         let vt = vte4::Terminal::builder().hexpand(true).vexpand(true).scroll_on_output(false).scroll_on_keystroke(true).audible_bell(false).enable_fallback_scrolling(true).build();
-        let t = Agents::new_term(name, vt, false);
+        let t = self.new_term(name, vt, false);
         let (me, tt) = (self.me.clone(), Rc::downgrade(&t));
         t.t.connect_child_exited(move |_, _| {
             if let (Some(a), Some(t)) = (me.upgrade(), tt.upgrade()) {
@@ -2117,13 +2149,27 @@ impl Agents {
                 a.drew(&t)
             }
         });
-        // a terminal's own copy and paste keys; every other key is the agent's
+        let tt = Rc::downgrade(&t);
+        t.t.connect_termprop_changed(None, move |term, prop| {
+            if prop.starts_with("vte.progress.") {
+                if let Some(t) = tt.upgrade() {
+                    term::update_progress(&t.progress, term);
+                }
+            }
+        });
+        // a terminal's own copy, paste, zoom, and find keys; every other key is the agent's
         self.term_keys(&t);
-        // the wheel scrolls tmux's history: tmux's mouse is off in the view,
-        // so a drag stays the terminal's own selection
+        // the wheel scrolls tmux's history (or zooms with Ctrl held): tmux's
+        // mouse is off in the view, so a drag stays the terminal's own selection
         let wheel = gtk::EventControllerScroll::builder().flags(gtk::EventControllerScrollFlags::VERTICAL).propagation_phase(gtk::PropagationPhase::Capture).build();
         let (me, tt) = (self.me.clone(), Rc::downgrade(&t));
-        wheel.connect_scroll(move |_, _dx, dy| match (me.upgrade(), tt.upgrade()) {
+        wheel.connect_scroll(move |ctrl, _dx, dy| match (me.upgrade(), tt.upgrade()) {
+            (Some(a), _) if ctrl.current_event_state().contains(gdk::ModifierType::CONTROL_MASK) => {
+                if dy != 0.0 {
+                    a.zoom(if dy < 0.0 { 1 } else { -1 });
+                }
+                glib::Propagation::Stop
+            }
             (Some(a), Some(t)) if a.term_scroll(dy, &t) => glib::Propagation::Stop,
             _ => glib::Propagation::Proceed,
         });
@@ -2139,8 +2185,8 @@ impl Agents {
         t.t.add_controller(motion);
         self.color(&t.t);
         self.terms.borrow_mut().insert(name.to_string(), t.clone());
-        self.term_stack.add_child(&t.t);
-        self.term_stack.set_visible_child(&t.t);
+        self.term_stack.add_child(&t.container);
+        self.term_stack.set_visible_child(&t.container);
         t
     }
 
@@ -2201,6 +2247,22 @@ impl Agents {
                 t.t.paste_clipboard();
                 true
             }
+            TermKey::ZoomIn => {
+                self.zoom(1);
+                true
+            }
+            TermKey::ZoomOut => {
+                self.zoom(-1);
+                true
+            }
+            TermKey::ZoomReset => {
+                self.zoom(0);
+                true
+            }
+            TermKey::Find => {
+                t.find.open();
+                true
+            }
             TermKey::Pass => false,
         }
     }
@@ -2223,7 +2285,7 @@ impl Agents {
             .iter()
             .map(|t| model::TermSize {
                 machine: self.sessions.borrow().get(&t.name).and_then(|s| s.get_str_t("machine")).map(str::to_string),
-                shown: shown.as_ref() == Some(t.t.upcast_ref()),
+                shown: shown.as_ref() == Some(&t.container),
                 dead: t.dead.get(),
                 tag: t.view_tag.borrow().clone(),
                 sized: t.sized.get(),
@@ -2396,13 +2458,47 @@ impl Agents {
         t.set_colors(Some(&rgba(&fg)), Some(&rgba(&bg)), &refs);
         if let Some(c) = cursor {
             t.set_color_cursor(Some(&rgba(&c)));
+            if let Some(hl) = logic::blend_hex(&bg, &c, 0.28) {
+                t.set_color_highlight(Some(&rgba(&hl)));
+                t.set_color_highlight_foreground(None);
+            }
+        } else if let Some(hl) = logic::blend_hex(&bg, &fg, 0.22) {
+            t.set_color_highlight(Some(&rgba(&hl)));
+            t.set_color_highlight_foreground(None);
+        }
+    }
+
+    fn all_terminals(&self) -> Vec<vte4::Terminal> {
+        self.terms.borrow().values().map(|t| t.t.clone()).chain(self.shell_terms.borrow().iter().map(|t| t.t.clone())).collect()
+    }
+
+    pub fn zoom(&self, delta: i32) {
+        let next = logic::zoom_scale(self.font_scale.get(), delta);
+        self.font_scale.set(next);
+        for t in self.all_terminals() {
+            t.set_font_scale(next);
+        }
+        self.remember(&[("font_scale", Value::from(next))]);
+    }
+
+    fn apply_fonts(&self) {
+        for t in self.all_terminals() {
+            term::apply_system_font(self.iface_settings.as_ref(), &t);
+        }
+    }
+
+    pub fn open_shell_find(&self) {
+        let cur = self.current.borrow().clone();
+        let view = cur.as_ref().and_then(|c| self.shells.borrow().get(c).cloned());
+        if let Some(page) = view.and_then(|v| v.selected_page()) {
+            if let Some(t) = self.shell_of(&page.child()) {
+                t.find.open();
+            }
         }
     }
 
     fn recolor(&self) {
-        let ts: Vec<vte4::Terminal> =
-            self.terms.borrow().values().map(|t| t.t.clone()).chain(self.shell_terms.borrow().iter().map(|t| t.t.clone())).collect();
-        for t in ts {
+        for t in self.all_terminals() {
             self.color(&t);
         }
         self.stage();
@@ -2502,7 +2598,11 @@ impl Agents {
         if on {
             let view = cur.as_ref().and_then(|c| self.shells.borrow().get(c).cloned());
             if let Some(page) = view.and_then(|v| v.selected_page()) {
-                page.child().grab_focus();
+                if let Some(t) = self.shell_of(&page.child()) {
+                    t.t.grab_focus();
+                } else {
+                    page.child().grab_focus();
+                }
             }
         } else if let Some(t) = cur.and_then(|c| self.terms.borrow().get(&c).cloned()) {
             t.t.grab_focus();
@@ -2605,11 +2705,36 @@ impl Agents {
     pub fn shell_start(&self, s: &Value) -> Rc<Term> {
         let view = self.shell_view(s);
         let (argv, cwd) = model::shell_argv(s);
-        let vt = vte4::Terminal::builder().hexpand(true).vexpand(true).scroll_on_output(false).scroll_on_keystroke(true).audible_bell(false).build();
-        let t = Agents::new_term(s.get_str("name").unwrap_or_default(), vt, true);
+        let vt = vte4::Terminal::builder()
+            .hexpand(true)
+            .vexpand(true)
+            .scroll_on_output(false)
+            .scroll_on_keystroke(true)
+            .audible_bell(false)
+            .scrollback_lines(100_000)
+            .build();
+        let t = self.new_term(s.get_str("name").unwrap_or_default(), vt, true);
         *t.cwd.borrow_mut() = s.get_str("dir").unwrap_or_default().to_string();
         t.t.add_css_class("shell");
         self.term_keys(&t);
+        // Ctrl+Scroll zooms shell terminals just like agent terminals.
+        let zoom_scroll = gtk::EventControllerScroll::builder()
+            .flags(gtk::EventControllerScrollFlags::VERTICAL)
+            .propagation_phase(gtk::PropagationPhase::Capture)
+            .build();
+        let me = self.me.clone();
+        zoom_scroll.connect_scroll(move |ctrl, _dx, dy| {
+            if ctrl.current_event_state().contains(gdk::ModifierType::CONTROL_MASK) {
+                if let Some(a) = me.upgrade() {
+                    if dy != 0.0 {
+                        a.zoom(if dy < 0.0 { 1 } else { -1 });
+                    }
+                }
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        t.t.add_controller(zoom_scroll);
         let (me, tt) = (self.me.clone(), Rc::downgrade(&t));
         t.t.connect_child_exited(move |_, _| {
             if let (Some(a), Some(t)) = (me.upgrade(), tt.upgrade()) {
@@ -2637,7 +2762,7 @@ impl Agents {
             }
         });
         self.color(&t.t);
-        let page = view.append(&t.t);
+        let page = view.append(&t.container);
         *t.page.borrow_mut() = Some(page.clone());
         let cwd_name = std::path::Path::new(t.cwd.borrow().trim_end_matches('/')).file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
         page.set_title(if cwd_name.is_empty() { "~" } else { &cwd_name });
@@ -2657,12 +2782,16 @@ impl Agents {
     }
 
     fn shell_of(&self, w: &gtk::Widget) -> Option<Rc<Term>> {
-        self.shell_terms.borrow().iter().find(|t| t.t.upcast_ref::<gtk::Widget>() == w).cloned()
+        self.shell_terms.borrow().iter().find(|t| &t.container == w || t.t.upcast_ref::<gtk::Widget>() == w).cloned()
     }
 
     /// The tab says where the shell is (or the title it sets); a command
     /// that finishes while you can't see it marks the tab and the button.
     fn shell_prop(&self, t: &Rc<Term>, prop: &str) {
+        if prop.starts_with("vte.progress.") {
+            term::update_progress(&t.progress, &t.t);
+            return;
+        }
         match prop {
             "vte.cwd" => {
                 let path = termprop_uri_path(&t.t, prop);
@@ -2773,7 +2902,7 @@ impl Agents {
     /// The last tab gone: the panel hides; the next open starts a shell.
     fn shell_emptied(&self, view: &adw::TabView, name: &str) {
         let page_children: Vec<gtk::Widget> = (0..view.n_pages()).map(|k| view.nth_page(k).child()).collect();
-        self.shell_terms.borrow_mut().retain(|t| t.name != name || page_children.contains(t.t.upcast_ref()));
+        self.shell_terms.borrow_mut().retain(|t| t.name != name || page_children.contains(&t.container));
         if view.n_pages() == 0 && self.current.borrow().as_deref() == Some(name) && self.shell_toggle.is_active() {
             self.shell_toggle.set_active(false);
         }
@@ -2785,7 +2914,7 @@ impl Agents {
         let view = self.shells.borrow().get(&term.name).cloned();
         let page = term.page.borrow().clone();
         if let (Some(v), Some(p)) = (view, page) {
-            if v.page(&term.t) == p {
+            if v.page(&term.container) == p {
                 v.close_page(&p);
             }
         }
@@ -2913,7 +3042,7 @@ impl Agents {
                 }
                 let t = a.terms.borrow_mut().remove(&n);
                 if let Some(t) = t {
-                    a.term_stack.remove(&t.t);
+                    a.term_stack.remove(&t.container);
                 }
                 a.shell_close(&n);
                 if a.current.borrow().as_deref() == Some(&n) {

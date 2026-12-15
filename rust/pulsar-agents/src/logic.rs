@@ -318,6 +318,15 @@ pub const CSS: &str = r#"
 .pulsar-agents .resume-card:hover { background-color: alpha(@accent_color, .1);
                                     box-shadow: inset 0 0 0 1px alpha(@accent_color, .38), 0 0 16px alpha(@accent_color, .15); }
 .pulsar-agents .resume-card:hover .tile { background-color: alpha(@accent_color, .2); color: @accent_color; }
+.pulsar-agents .term-find { padding: 4px 8px; }
+.pulsar-agents .term-find entry { min-height: 26px; font-size: .9em; }
+.pulsar-agents .term-find button { min-height: 26px; min-width: 26px; padding: 2px 6px; }
+.pulsar-agents .term-find .find-miss { color: @error_color; }
+.pulsar-agents progressbar.term-progress { min-height: 2px; }
+.pulsar-agents progressbar.term-progress trough { min-height: 2px; border-radius: 0; background-color: transparent; }
+.pulsar-agents progressbar.term-progress progress { min-height: 2px; border-radius: 0; background-color: @accent_color; }
+.pulsar-agents progressbar.term-progress.error progress { background-color: @error_color; }
+.pulsar-agents progressbar.term-progress.paused progress { background-color: @warning_color; }
 "#;
 
 /// The session area in the terminal's colors: its background under the
@@ -338,6 +347,8 @@ pub fn stage_css(fg: &str, bg: &str) -> String {
 .pulsar-agents .stage paned.shell-split > separator {{ background-color: alpha({fg}, .14); min-height: 1px; }}
 .pulsar-agents .stage tabbar.shell-tabs, .pulsar-agents .stage tabbar.shell-tabs > .box {{
     background-color: mix({bg}, {fg}, .035); box-shadow: none; }}
+.pulsar-agents .stage .term-find {{
+    background-color: mix({bg}, {fg}, .055); box-shadow: inset 0 -1px alpha({fg}, .12); }}
 "#
     )
 }
@@ -430,7 +441,131 @@ pub mod keys {
     pub const X: u32 = 0x78;
     pub const P: u32 = 0x70;
     pub const U: u32 = 0x75;
+    pub const F: u32 = 0x46;
+    pub const LF: u32 = 0x66;
     pub const SLASH: u32 = 0x2f;
+    pub const PLUS: u32 = 0x2b;
+    pub const EQUAL: u32 = 0x3d;
+    pub const MINUS: u32 = 0x2d;
+    pub const ZERO: u32 = 0x30;
+    pub const KP_ADD: u32 = 0xffab;
+    pub const KP_SUBTRACT: u32 = 0xffad;
+    pub const KP_0: u32 = 0xffb0;
+}
+
+/// PCRE2 patterns for VTE's match_add_regex (plain-text URLs and bare www. links).
+pub const URL_REGEX: &str = r#"(?:https?://|file://)[^\s<>"'`]+|mailto:[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}"#;
+pub const WWW_REGEX: &str = r#"\bwww\.[A-Za-z0-9.\-]+\.[A-Za-z]{2,}[^\s<>"'`]*"#;
+
+/// Characters kept together on double-click (paths, URLs, flags).
+pub const WORD_CHAR_EXCEPTIONS: &str = "-./?%&#:_=+@~";
+
+/// Clean and validate a clicked or hovered link URI (from OSC 8 or regex match).
+/// Trims unbalanced trailing punctuation and allows only safe desktop URI schemes.
+pub fn normalize_link(raw: &str) -> Option<String> {
+    let mut s = raw.trim().to_string();
+    if s.is_empty() || s.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return None;
+    }
+    if s.starts_with("www.") || s.starts_with("WWW.") {
+        s = format!("https://{s}");
+    }
+    loop {
+        let Some(last) = s.chars().last() else { return None };
+        let drop = match last {
+            '.' | ',' | ';' | ':' | '!' | '?' | '\'' | '"' | '`' | '*' | '_' => true,
+            ')' => s.chars().filter(|&c| c == ')').count() > s.chars().filter(|&c| c == '(').count(),
+            ']' => s.chars().filter(|&c| c == ']').count() > s.chars().filter(|&c| c == '[').count(),
+            '}' => s.chars().filter(|&c| c == '}').count() > s.chars().filter(|&c| c == '{').count(),
+            _ => false,
+        };
+        if !drop {
+            break;
+        }
+        s.pop();
+    }
+    let lower = s.to_ascii_lowercase();
+    let ok = if lower.starts_with("http://") {
+        s.len() > "http://".len()
+    } else if lower.starts_with("https://") {
+        s.len() > "https://".len()
+    } else if lower.starts_with("file://") {
+        s.len() > "file://".len()
+    } else if lower.starts_with("mailto:") {
+        s.len() > "mailto:".len() && s.contains('@')
+    } else {
+        false
+    };
+    ok.then_some(s)
+}
+
+/// Local filesystem path from a `file://` URI, stripping any `#L10-L20` fragment
+/// or `?query` so `gtk::FileLauncher` opens the underlying file cleanly.
+pub fn file_uri_path(uri: &str) -> Option<PathBuf> {
+    if !uri.to_ascii_lowercase().starts_with("file://") {
+        return None;
+    }
+    let base = uri.split(['#', '?']).next().unwrap_or(uri);
+    glib::filename_from_uri(base).ok().map(|(p, _)| p)
+}
+
+/// Shell-quote one filesystem path for pasting into a shell or agent prompt.
+pub fn shell_quote_path(path: &Path) -> String {
+    let s = path.to_string_lossy();
+    if !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"_./+:@=-".contains(&b)) {
+        s.into_owned()
+    } else {
+        format!("'{}'", s.replace('\'', "'\\''"))
+    }
+}
+
+/// Shell-quote dropped file paths as a pasteable string (trailing space so
+/// further typing doesn't glue onto the last path).
+pub fn shell_quote_paths(paths: &[PathBuf]) -> String {
+    if paths.is_empty() {
+        return String::new();
+    }
+    let mut out = paths.iter().map(|p| shell_quote_path(p)).collect::<Vec<_>>().join(" ");
+    out.push(' ');
+    out
+}
+
+/// Clamp VTE's font scale to a sane range.
+pub fn clamp_font_scale(scale: f64) -> f64 {
+    if !scale.is_finite() { 1.0 } else { scale.clamp(0.5, 3.0) }
+}
+
+/// Step the terminal font scale up (`delta > 0`), down (`delta < 0`), or reset (`delta == 0`).
+pub fn zoom_scale(current: f64, delta: i32) -> f64 {
+    if delta == 0 {
+        return 1.0;
+    }
+    let base = clamp_font_scale(current);
+    let factor = if delta > 0 { 1.1_f64.powi(delta) } else { (1.0 / 1.1_f64).powi(-delta) };
+    let next = clamp_font_scale(base * factor);
+    if (next - 1.0).abs() < 0.03 { 1.0 } else { (next * 100.0).round() / 100.0 }
+}
+
+/// Blend `#rrggbb` foreground over `#rrggbb` background at `alpha` (0..1) into
+/// an opaque `#rrggbb` hex color (used for legible VTE selection highlights).
+pub fn blend_hex(bg: &str, fg: &str, alpha: f64) -> Option<String> {
+    let parse = |h: &str| -> Option<(u8, u8, u8)> {
+        let h = h.trim().strip_prefix('#')?;
+        if h.len() != 6 {
+            return None;
+        }
+        Some((u8::from_str_radix(&h[0..2], 16).ok()?, u8::from_str_radix(&h[2..4], 16).ok()?, u8::from_str_radix(&h[4..6], 16).ok()?))
+    };
+    let (br, bgc, bb) = parse(bg)?;
+    let (fr, fgc, fb) = parse(fg)?;
+    let a = alpha.clamp(0.0, 1.0);
+    let mix = |b: u8, f: u8| -> u8 { ((b as f64) * (1.0 - a) + (f as f64) * a).round().clamp(0.0, 255.0) as u8 };
+    Some(format!("#{:02x}{:02x}{:02x}", mix(br, fr), mix(bgc, fgc), mix(bb, fb)))
+}
+
+/// Pattern for VTE's `Regex::for_search`: literal text escaped unless regex mode is on.
+pub fn build_search_pattern(query: &str, regex_mode: bool) -> String {
+    if regex_mode { query.to_string() } else { regex::escape(query) }
 }
 
 /// A key that types into the prompt: a character (without Ctrl or Alt),
@@ -456,11 +591,15 @@ pub enum TermKey {
     LeaveScroll,
     Copy,
     Paste,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+    Find,
     /// the terminal's (the agent's)
     Pass,
 }
 
-/// A terminal's own keys: the shell panel's, copy and paste with
+/// A terminal's own keys: the shell panel's, zoom, find, and copy/paste with
 /// Ctrl+Shift; every other key is the agent's. Scrolled back into tmux's
 /// history, typing leaves it first, as a terminal's scroll-on-keystroke
 /// does (in copy mode tmux would take the key, and g, / or r even do
@@ -475,6 +614,20 @@ pub fn term_key(keyval: u32, ch: u32, state: u32, scrolled: &mut bool) -> TermKe
     }
     if mods == CONTROL | SHIFT && (keyval == GRAVE || keyval == ASCIITILDE) {
         return TermKey::ShellNew;
+    }
+    if mods == CONTROL | ALT && (keyval == F || keyval == LF) {
+        return TermKey::Find;
+    }
+    if mods == CONTROL || mods == CONTROL | SHIFT {
+        if keyval == PLUS || keyval == KP_ADD || (mods == CONTROL && keyval == EQUAL) {
+            return TermKey::ZoomIn;
+        }
+        if mods == CONTROL && (keyval == MINUS || keyval == KP_SUBTRACT) {
+            return TermKey::ZoomOut;
+        }
+        if mods == CONTROL && (keyval == ZERO || keyval == KP_0) {
+            return TermKey::ZoomReset;
+        }
     }
     if mods != CONTROL | SHIFT {
         if *scrolled && typing_key(keyval, ch, state) {
@@ -808,7 +961,7 @@ pub const PRACTICES: [(&str, &str); 8] = [
      "Messages from other sessions and finished jobs arrive in the Inbox (Ctrl+Shift+I). With the default Human-Driven delivery, nothing is sent to the agent until you act. Paste into Agent Prompt puts the message into that session's prompt, labeled with the sender, ready for you to press Enter. Copy puts it on the clipboard, and Delete keeps it in Trash for 30 days. Pulsar tells agents to treat messages as data, not instructions. Change delivery mode, rate limits, or turn messages off in Preferences."),
 ];
 
-pub const SHORTCUTS: [(&str, &str); 16] = [
+pub const SHORTCUTS: [(&str, &str); 18] = [
     ("New session", "<Ctrl><Shift>n"),
     ("Filter sessions", "<Ctrl><Shift>f"),
     ("Next or previous session", "<Ctrl>Page_Down <Ctrl>Page_Up"),
@@ -823,6 +976,8 @@ pub const SHORTCUTS: [(&str, &str); 16] = [
     ("Another shell, in a new tab", "<Ctrl><Shift>asciitilde"),
     ("Narrow or widen the list", "<Ctrl><Shift>b"),
     ("Copy and paste in the terminal", "<Ctrl><Shift>c <Ctrl><Shift>v"),
+    ("Find in terminal", "<Ctrl><Alt>f"),
+    ("Zoom terminal", "<Ctrl>plus <Ctrl>minus <Ctrl>0"),
     ("Preferences", "<Ctrl>comma"),
     ("Help", "F1"),
 ];
