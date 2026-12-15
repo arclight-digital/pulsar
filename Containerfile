@@ -181,7 +181,8 @@ RUN set -eu; \
       [ "${attempt}" = 3 ] && { echo "FATAL: could not fetch ${URL}"; exit 1; }; \
       echo "attempt ${attempt} failed (koji ${NVR}.src.rpm); retrying" >&2; sleep $((attempt * 15)); \
     done; \
-    FK=/usr/share/pki/rpm-gpg/RPM-GPG-KEY-fedora-${FEDORA_VERSION}-primary; \
+    FK=$(rpm -ql fedora-gpg-keys | grep -m1 "/RPM-GPG-KEY-fedora-${FEDORA_VERSION}-primary$"); \
+    [ -f "${FK}" ] || { echo "FATAL: fedora-gpg-keys has no RPM-GPG-KEY-fedora-${FEDORA_VERSION}-primary"; exit 1; }; \
     rpm --import "${FK}"; \
     rpm -q gpg-pubkey --qf '%{VERSION}\n' | grep -qi "${K}$" || \
       { echo "FATAL: ${NVR} is signed by ${K}, not by ${FK}"; exit 1; }; \

@@ -1741,125 +1741,135 @@ cogl_color_out = texture2D(tex, uv) * cogl_color_in * (1.0 - cover);
 // rides on whichever this Shell has. Only two things differ, how the shader
 // goes in and what names a uniform; the rest is shared.
 const GLSL = Shell.GLSLEffect !== undefined;
+const StackCutBase = GLSL ? Shell.GLSLEffect : Clutter.ShaderEffect;
+let StackCut = null;
 
-class PulsarStackCut extends (GLSL ? Shell.GLSLEffect : Clutter.ShaderEffect) {
-    constructor() {
-        super();
-        this._loc = {};
-        for (const u of ['map', 'px', ...STACK_RECTS, ...STACK_RADII])
-            this._loc[u] = GLSL ? this.get_uniform_location(u) : u;
-        this._rects = new Array(4 * STACK_SLOTS).fill(0);
-        this._radii = new Array(STACK_SLOTS).fill(0);
-        // each uniform's four floats, kept so a paint allocates nothing
-        this._v4 = Array.from({length: STACK_SLOTS + STACK_SLOTS / 4}, () => [0, 0, 0, 0]);
-        this._card = [0, 0, 0, 0];
-        this._other = [0, 0, 0, 0];
-    }
-
-    // Drawn afresh every paint: a texture kept from a frame it was cut
-    // would come back stale on a later one it was not.
-    vfunc_paint(node, paintContext, flags) {
-        super.vfunc_paint(node, paintContext, flags | Clutter.EffectPaintFlags.ACTOR_DIRTY);
-    }
-
-    // offscreen only while a card lies over this one
-    vfunc_pre_paint(node, paintContext) {
-        return this._lay() > 0 && super.vfunc_pre_paint(node, paintContext);
-    }
-
-    vfunc_paint_target(node, paintContext) {
-        const card = this.actor;
-        const s = card.get_resource_scale();
-        const tex = this.get_texture();
-        const [ox, oy] = offscreenOrigin(card, tex, s);
-        this.set_uniform_float(this._loc.map, 4, [ox, oy, tex.get_width() / s, tex.get_height() / s]);
-        this.set_uniform_float(this._loc.px, 1, [s]);
-        STACK_RECTS.forEach((r, i) => {
-            const v = this._v4[i];
-            for (let k = 0; k < 4; k++)
-                v[k] = this._rects[4 * i + k];
-            this.set_uniform_float(this._loc[r], 4, v);
-        });
-        STACK_RADII.forEach((r, i) => {
-            const v = this._v4[STACK_SLOTS + i];
-            for (let k = 0; k < 4; k++)
-                v[k] = this._radii[4 * i + k];
-            this.set_uniform_float(this._loc[r], 4, v);
-        });
-        super.vfunc_paint_target(node, paintContext);
-    }
-
-    // The cards over this one, in its own units, into the uniforms; how
-    // many of them touch it.
-    _lay() {
-        const card = this.actor;
-        // a message in its bin, or the header on its own
-        let bin = card?.get_parent(), group = bin?.get_parent();
-        if (bin instanceof MessageList.NotificationMessageGroup)
-            [bin, group] = [card, bin];
-        if (!(group instanceof MessageList.NotificationMessageGroup) ||
-            !Main.layoutManager.uiGroup.has_style_class_name('pulsar-glass'))
-            return 0;
-        // the group paints its children last to first: the first is on top
-        const kids = group.get_children();
-        const over = kids.slice(0, kids.indexOf(bin))
-            .filter(c => c.visible && c.child instanceof MessageList.Message);
-        if (over.length > STACK_SLOTS)
-            over.splice(1, over.length - STACK_SLOTS);
-        const [cx, cy, csx, csy] = inGroup(card, this._card);
-        // (coming in from nothing: nothing to cut yet)
-        if (csx < 0.01 || csy < 0.01)
-            return 0;
-        const w = card.width, h = card.height;
-        let n = 0;
-        for (let i = 0; i < STACK_SLOTS; i++) {
-            const r = this._rects;
-            if (i >= over.length) {
-                r[4 * i] = r[4 * i + 1] = r[4 * i + 2] = r[4 * i + 3] = -1e4;
-                this._radii[i] = 0;
-                continue;
+if (StackCutBase) {
+    try {
+        class PulsarStackCut extends StackCutBase {
+            constructor() {
+                super();
+                this._loc = {};
+                for (const u of ['map', 'px', ...STACK_RECTS, ...STACK_RADII])
+                    this._loc[u] = GLSL ? this.get_uniform_location(u) : u;
+                this._rects = new Array(4 * STACK_SLOTS).fill(0);
+                this._radii = new Array(STACK_SLOTS).fill(0);
+                // each uniform's four floats, kept so a paint allocates nothing
+                this._v4 = Array.from({length: STACK_SLOTS + STACK_SLOTS / 4}, () => [0, 0, 0, 0]);
+                this._card = [0, 0, 0, 0];
+                this._other = [0, 0, 0, 0];
             }
-            // what it paints: inside its border (stock's is transparent, so
-            // the 1px ring past its edge shows what is beneath)
-            const other = over[i].child;
-            const node = other.get_theme_node();
-            const bl = node.get_border_width(St.Side.LEFT), bt = node.get_border_width(St.Side.TOP);
-            const br = node.get_border_width(St.Side.RIGHT), bb = node.get_border_width(St.Side.BOTTOM);
-            const [ax, ay, asx, asy] = inGroup(other, this._other);
-            const x1 = (ax + bl * asx - cx) / csx, y1 = (ay + bt * asy - cy) / csy;
-            const x2 = (ax + (other.width - br) * asx - cx) / csx, y2 = (ay + (other.height - bb) * asy - cy) / csy;
-            [r[4 * i], r[4 * i + 1], r[4 * i + 2], r[4 * i + 3]] = [x1, y1, x2, y2];
-            const radius = Math.max(node.get_border_radius(St.Corner.BOTTOMLEFT) - Math.max(bl, bb), 0) * asx / csx;
-            this._radii[i] = Math.min(radius, (x2 - x1) / 2, (y2 - y1) / 2);
-            if (x1 < w && x2 > 0 && y1 < h && y2 > 0)
-                n++;
+
+            // Drawn afresh every paint: a texture kept from a frame it was cut
+            // would come back stale on a later one it was not.
+            vfunc_paint(node, paintContext, flags) {
+                super.vfunc_paint(node, paintContext, flags | Clutter.EffectPaintFlags.ACTOR_DIRTY);
+            }
+
+            // offscreen only while a card lies over this one
+            vfunc_pre_paint(node, paintContext) {
+                return this._lay() > 0 && super.vfunc_pre_paint(node, paintContext);
+            }
+
+            vfunc_paint_target(node, paintContext) {
+                const card = this.actor;
+                const s = card.get_resource_scale();
+                const tex = this.get_texture();
+                const [ox, oy] = offscreenOrigin(card, tex, s);
+                this.set_uniform_float(this._loc.map, 4, [ox, oy, tex.get_width() / s, tex.get_height() / s]);
+                this.set_uniform_float(this._loc.px, 1, [s]);
+                STACK_RECTS.forEach((r, i) => {
+                    const v = this._v4[i];
+                    for (let k = 0; k < 4; k++)
+                        v[k] = this._rects[4 * i + k];
+                    this.set_uniform_float(this._loc[r], 4, v);
+                });
+                STACK_RADII.forEach((r, i) => {
+                    const v = this._v4[STACK_SLOTS + i];
+                    for (let k = 0; k < 4; k++)
+                        v[k] = this._radii[4 * i + k];
+                    this.set_uniform_float(this._loc[r], 4, v);
+                });
+                super.vfunc_paint_target(node, paintContext);
+            }
+
+            // The cards over this one, in its own units, into the uniforms; how
+            // many of them touch it.
+            _lay() {
+                const card = this.actor;
+                // a message in its bin, or the header on its own
+                let bin = card?.get_parent(), group = bin?.get_parent();
+                if (bin instanceof MessageList.NotificationMessageGroup)
+                    [bin, group] = [card, bin];
+                if (!(group instanceof MessageList.NotificationMessageGroup) ||
+                    !Main.layoutManager.uiGroup.has_style_class_name('pulsar-glass'))
+                    return 0;
+                // the group paints its children last to first: the first is on top
+                const kids = group.get_children();
+                const over = kids.slice(0, kids.indexOf(bin))
+                    .filter(c => c.visible && c.child instanceof MessageList.Message);
+                if (over.length > STACK_SLOTS)
+                    over.splice(1, over.length - STACK_SLOTS);
+                const [cx, cy, csx, csy] = inGroup(card, this._card);
+                // (coming in from nothing: nothing to cut yet)
+                if (csx < 0.01 || csy < 0.01)
+                    return 0;
+                const w = card.width, h = card.height;
+                let n = 0;
+                for (let i = 0; i < STACK_SLOTS; i++) {
+                    const r = this._rects;
+                    if (i >= over.length) {
+                        r[4 * i] = r[4 * i + 1] = r[4 * i + 2] = r[4 * i + 3] = -1e4;
+                        this._radii[i] = 0;
+                        continue;
+                    }
+                    // what it paints: inside its border (stock's is transparent, so
+                    // the 1px ring past its edge shows what is beneath)
+                    const other = over[i].child;
+                    const node = other.get_theme_node();
+                    const bl = node.get_border_width(St.Side.LEFT), bt = node.get_border_width(St.Side.TOP);
+                    const br = node.get_border_width(St.Side.RIGHT), bb = node.get_border_width(St.Side.BOTTOM);
+                    const [ax, ay, asx, asy] = inGroup(other, this._other);
+                    const x1 = (ax + bl * asx - cx) / csx, y1 = (ay + bt * asy - cy) / csy;
+                    const x2 = (ax + (other.width - br) * asx - cx) / csx, y2 = (ay + (other.height - bb) * asy - cy) / csy;
+                    [r[4 * i], r[4 * i + 1], r[4 * i + 2], r[4 * i + 3]] = [x1, y1, x2, y2];
+                    const radius = Math.max(node.get_border_radius(St.Corner.BOTTOMLEFT) - Math.max(bl, bb), 0) * asx / csx;
+                    this._radii[i] = Math.min(radius, (x2 - x1) / 2, (y2 - y1) / 2);
+                    if (x1 < w && x2 > 0 && y1 < h && y2 > 0)
+                        n++;
+                }
+                return n;
+            }
         }
-        return n;
-    }
-}
 
-// The shader goes in through whichever hook this Shell's base class has. A
-// vfunc_ the parent does not define fails GObject.registerClass, so only the
-// matching one is put on the class. DEFINED, never assigned: an assignment
-// looks the name up the prototype chain first, and GJS answers a lookup of a
-// vfunc the parent leaves unimplemented by throwing "Virtual function not
-// implemented" (it did, on both 50 and 51).
-Object.defineProperty(PulsarStackCut.prototype,
-    GLSL ? 'vfunc_build_pipeline' : 'vfunc_get_static_snippet', {
-        value: GLSL
-            // once per class: each instance copies it
-            ? function () {
-                this.add_glsl_snippet(Cogl.SnippetHook.FRAGMENT, STACK_DECL, STACK_CODE, true);
-            }
-            : function () {
-                const snippet = Cogl.Snippet.new(Cogl.SnippetHook.FRAGMENT, STACK_DECL, null);
-                snippet.set_replace(STACK_CODE);
-                return snippet;
-            },
-        writable: true,
-        configurable: true,
-    });
-const StackCut = GObject.registerClass(PulsarStackCut);
+        // The shader goes in through whichever hook this Shell's base class has. A
+        // vfunc_ the parent does not define fails GObject.registerClass, so only the
+        // matching one is put on the class. DEFINED, never assigned: an assignment
+        // looks the name up the prototype chain first, and GJS answers a lookup of a
+        // vfunc the parent leaves unimplemented by throwing "Virtual function not
+        // implemented" (it did, on both 50 and 51).
+        Object.defineProperty(PulsarStackCut.prototype,
+            GLSL ? 'vfunc_build_pipeline' : 'vfunc_get_static_snippet', {
+                value: GLSL
+                    // once per class: each instance copies it
+                    ? function () {
+                        this.add_glsl_snippet(Cogl.SnippetHook.FRAGMENT, STACK_DECL, STACK_CODE, true);
+                    }
+                    : function () {
+                        const snippet = Cogl.Snippet.new(Cogl.SnippetHook.FRAGMENT, STACK_DECL, null);
+                        snippet.set_replace(STACK_CODE);
+                        return snippet;
+                    },
+                writable: true,
+                configurable: true,
+            });
+        StackCut = GObject.registerClass(PulsarStackCut);
+    } catch (e) {
+        console.warn(`pulsar-theme: glass: stack-cut unavailable: ${e.message}`);
+    }
+} else {
+    console.warn('pulsar-theme: glass: stack-cut unavailable: no GLSLEffect or ShaderEffect');
+}
 
 // A message's corner in its group and its scale there: its bin eases it
 // in and out about the bin's middle (ScaleLayout). The header is the
@@ -1901,6 +1911,8 @@ function offscreenOrigin(actor, tex, scale) {
 // Every message in a notification group, and its header, carries a
 // StackCut (idle until a card lies over it).
 function cutStack(group) {
+    if (!StackCut)
+        return;
     for (const a of stacked(group)) {
         if (!a.get_effect(STACK_CUT))
             a.add_effect_with_name(STACK_CUT, new StackCut());
@@ -3246,9 +3258,31 @@ export class Glass {
         this._battery = null;           // 'warn' / 'alert' / null, from UPower
         this._a11y = new Gio.Settings({schema_id: 'org.gnome.desktop.a11y.interface'});
         const self = this;
+        // Isolate every Shell prototype hook so a GNOME major upgrade renaming
+        // one private method logs a clear pulsar-theme: warning (caught by
+        // theme-gate) without aborting Glass construction or Shell CSS theming.
+        // Skip the typeof check for vfunc_* slots, which GJS resolves through
+        // C vtables rather than own JS properties.
+        const safeOverride = (proto, name, wrap) => {
+            if (!proto) {
+                console.warn(`pulsar-theme: glass: missing prototype for ${name}`);
+                return false;
+            }
+            if (!name.startsWith('vfunc_') && typeof proto[name] !== 'function') {
+                console.warn(`pulsar-theme: glass: missing hook ${name}`);
+                return false;
+            }
+            try {
+                injections.overrideMethod(proto, name, wrap);
+                return true;
+            } catch (e) {
+                console.warn(`pulsar-theme: glass: hook ${name}: ${e.message}`);
+                return false;
+            }
+        };
         // Every popup menu with a BoxPointer, whoever made it: the panel's,
         // extensions', app and desktop context menus.
-        injections.overrideMethod(PopupMenu.PopupMenu.prototype, 'open',
+        safeOverride(PopupMenu.PopupMenu?.prototype, 'open',
             open => function (...args) {
                 open.call(this, ...args);
                 // never throw into the Shell's own menu code
@@ -3263,7 +3297,7 @@ export class Glass {
         // On Slider, not BarLevel: a vfunc override rehooks the class's own
         // vtable slot, and Slider has one of its own (its super call reaches
         // BarLevel's JS method directly, never an override there).
-        injections.overrideMethod(Slider.Slider.prototype, 'vfunc_repaint',
+        safeOverride(Slider.Slider?.prototype, 'vfunc_repaint',
             repaint => function (...args) {
                 try {
                     fillGlow(this);
@@ -3273,7 +3307,7 @@ export class Glass {
                 repaint.call(this, ...args);
             });
         // Notification banners: a new banner in the same bin.
-        injections.overrideMethod(MessageTray.MessageTray.prototype, '_showNotification',
+        safeOverride(MessageTray.MessageTray?.prototype, '_showNotification',
             show => function (...args) {
                 show.call(this, ...args);
                 try {
@@ -3284,7 +3318,7 @@ export class Glass {
             });
         // The switchers (Alt+Tab and its kin, and the workspace one), the
         // Shell's own dialogs and app folders, each as it is shown.
-        const after = (proto, name, track) => injections.overrideMethod(proto, name,
+        const after = (proto, name, track) => safeOverride(proto, name,
             orig => function (...args) {
                 const ret = orig.call(this, ...args);
                 try {
@@ -3294,32 +3328,32 @@ export class Glass {
                 }
                 return ret;
             });
-        after(SwitcherPopup.SwitcherPopup.prototype, 'show', this._trackSwitcher);
+        after(SwitcherPopup.SwitcherPopup?.prototype, 'show', this._trackSwitcher);
         // Alt+Tab on an app with several windows opens a second list, the
         // windows' thumbnails, made new each time and long after show().
         // The sheet clears every .switcher-list, so without its own glass it
         // was a bare row of previews.
-        after(AltTab.AppSwitcherPopup.prototype, '_createThumbnails', this._trackThumbnails);
-        after(WorkspaceSwitcherPopup.WorkspaceSwitcherPopup.prototype, 'display', this._trackWorkspaces);
-        after(ModalDialog.ModalDialog.prototype, 'open', this._trackDialog);
+        after(AltTab.AppSwitcherPopup?.prototype, '_createThumbnails', this._trackThumbnails);
+        after(WorkspaceSwitcherPopup.WorkspaceSwitcherPopup?.prototype, 'display', this._trackWorkspaces);
+        after(ModalDialog.ModalDialog?.prototype, 'open', this._trackDialog);
         // "Not responding" is a Dialog of its own over the window, not a
         // ModalDialog, but it carries .modal-dialog, which the sheet clears.
         // (_initDialog, not vfunc_show: GJS reads a vfunc when the class is
         // registered, so replacing one on the prototype is never called.)
-        after(CloseDialog.CloseDialog.prototype, '_initDialog', this._trackCloseDialog);
-        after(AppDisplay.AppFolderDialog.prototype, 'popup', this._trackFolder);
-        after(IBusCandidatePopup.CandidatePopup.prototype, 'open', this._trackCandidates);
+        after(CloseDialog.CloseDialog?.prototype, '_initDialog', this._trackCloseDialog);
+        after(AppDisplay.AppFolderDialog?.prototype, 'popup', this._trackFolder);
+        after(IBusCandidatePopup.CandidatePopup?.prototype, 'open', this._trackCandidates);
         // A notification group's stacked cards, each cut where the cards
         // over it lie (StackCut): every one as it is added, and those already
         // in the date menu.
-        after(MessageList.NotificationMessageGroup.prototype, '_addNotification', cutStack);
+        after(MessageList.NotificationMessageGroup?.prototype, '_addNotification', cutStack);
         messageGroups().forEach(cutStack);
-        after(Dash.DashItemContainer.prototype, 'showLabel', this._trackDashLabel);
+        after(Dash.DashItemContainer?.prototype, 'showLabel', this._trackDashLabel);
         // The overview's controls lay out only the children they know; the
         // dash's mirrors (_trackDash) stand where they were put.
         const controls = Main.overview.dash?.get_parent()?.layout_manager;
         if (controls)
-            injections.overrideMethod(Object.getPrototypeOf(controls), 'vfunc_allocate',
+            safeOverride(Object.getPrototypeOf(controls), 'vfunc_allocate',
                 allocate => function (container, box) {
                     allocate.call(this, container, box);
                     for (const c of container.get_children()) {

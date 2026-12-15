@@ -13,7 +13,7 @@ image's GNOME?" with an exit code:
 
 ```
 rust/target/release/gate                                   # :latest
-rust/target/release/gate localhost/pulsar:44               # a local build
+rust/target/release/gate localhost/pulsar:45               # a local build
 ```
 
 Build `rust/theme-gate` in the pinned toolchain first (`rust/PORTING.md`

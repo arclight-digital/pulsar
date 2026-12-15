@@ -482,7 +482,16 @@ fn body(homes: &mut Vec<String>) -> R<i32> {
     // line continuation costs a full image build to discover, which is exactly
     // how it reached main once.
     say("shellcheck the Containerfile RUN bodies");
-    must(&["./scripts/lint-containerfile.sh", "Containerfile", "Containerfile.nvidia", "Containerfile.installer", "Containerfile.rpi"])?;
+    must(&[
+        "./scripts/lint-containerfile.sh",
+        "Containerfile",
+        "Containerfile.nvidia",
+        "Containerfile.installer",
+        "Containerfile.rpi",
+        "rust/toolchain/Containerfile",
+        "scripts/shader-render.Containerfile",
+        "tests/theme-gate/Containerfile",
+    ])?;
 
     // Under pipefail, `printf '%s\n' "$x" | grep -q` can answer "no" when the
     // answer is yes: grep -q exits on its first match, bash's printf writes a line
@@ -525,6 +534,7 @@ fn body(homes: &mut Vec<String>) -> R<i32> {
             "system_files",
             "system_files.nvidia",
             "system_files.installer",
+            "system_files.rpi",
             "assets",
             "-type",
             "f",
@@ -871,7 +881,7 @@ fn body(homes: &mut Vec<String>) -> R<i32> {
     if !has_shellcheck {
         say("generated shim shellcheck test, with shellcheck");
         let fedora = fedora_version();
-        let script = "\n    dnf5 install -y -q ShellCheck jq git python3 util-linux >/dev/null &&\n    home=$(mktemp -d -p /var/tmp) && chown 65534:65534 \"$home\" &&\n    cd /opt/pulsar && setpriv --reuid=65534 --regid=65534 --clear-groups env HOME=\"$home\" TMPDIR=\"$home\" PULSAR_CLI=/opt/release-programs/pulsar PULSAR_TESTS_REPO=/opt/pulsar /opt/rust-tests/pulsar --show-output --test-threads=1 the_generated_shim_is_clean_posix_sh";
+        let script = "\n    dnf5 install -y -q --setopt=install_weak_deps=False --setopt=timeout=30 ShellCheck jq git-core util-linux >/dev/null &&\n    home=$(mktemp -d -p /var/tmp) && chown 65534:65534 \"$home\" &&\n    cd /opt/pulsar && setpriv --reuid=65534 --regid=65534 --clear-groups env HOME=\"$home\" TMPDIR=\"$home\" PULSAR_CLI=/opt/release-programs/pulsar PULSAR_TESTS_REPO=/opt/pulsar /opt/rust-tests/pulsar --show-output --test-threads=1 the_generated_shim_is_clean_posix_sh";
         let a = strings(&[
             "podman",
             "run",

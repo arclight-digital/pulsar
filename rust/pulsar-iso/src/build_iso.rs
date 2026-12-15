@@ -48,6 +48,7 @@ struct Settings {
     rekor_url: String,
     rekor_trusted_root: String,
     keyless: bool,
+    cosign_key: String,
     pubkey: PathBuf,
 }
 
@@ -121,6 +122,7 @@ fn parse_args(r: &Runner, s: &mut Settings) -> Res<bool> {
             "--signer-url" => s.signer_url = value()?,
             "--signer-token-file" => s.signer_token_file = value()?,
             "--signer-ca-file" => s.signer_ca_file = value()?,
+            "--cosign-key" => s.cosign_key = value()?,
             "--keyless" => s.keyless = true,
             "-h" | "--help" => {
                 let _ = std::io::stdout().write_all(HELP.as_bytes());
@@ -178,6 +180,7 @@ fn run(r: &Runner) -> Res<()> {
         rekor_url: env("PULSAR_REKOR_URL").unwrap_or_else(|| "https://rekor.sigstore.dev".into()),
         rekor_trusted_root: env("PULSAR_REKOR_TRUSTED_ROOT").unwrap_or_default(),
         keyless: false,
+        cosign_key: env("PULSAR_COSIGN_KEY").unwrap_or_default(),
         pubkey: repo.join("keys/cosign.pub"),
         repo,
     };
@@ -206,11 +209,20 @@ fn run(r: &Runner) -> Res<()> {
         return Err(r.fail(2, "run as root: bib and image-builder need the rootful store"));
     }
 
-    if !s.keyless && (s.signer_url.is_empty() || s.signer_token_file.is_empty()) {
+    if s.keyless && !s.cosign_key.is_empty() {
+        return Err(r.fail(2, "cannot combine --keyless and --cosign-key"));
+    }
+    if !s.cosign_key.is_empty() && (!s.signer_url.is_empty() || !s.signer_token_file.is_empty()) {
+        return Err(r.fail(2, "cannot combine --cosign-key with --signer-url or --signer-token-file"));
+    }
+    if !s.keyless && s.cosign_key.is_empty() && (s.signer_url.is_empty() || s.signer_token_file.is_empty()) {
         return Err(r.fail(
             2,
-            "no signer configured: pass --signer-url and --signer-token-file, or --keyless (this pipeline always signs ISOs)",
+            "no signer configured: pass --signer-url and --signer-token-file, --cosign-key, or --keyless (this pipeline always signs ISOs)",
         ));
+    }
+    if !s.cosign_key.is_empty() && std::fs::File::open(&s.cosign_key).is_err() {
+        return Err(r.fail(2, format_args!("cannot read --cosign-key {}", s.cosign_key)));
     }
 
     let installer = s.kind == "installer";
@@ -480,35 +492,60 @@ fn sign_manifest(r: &Runner, s: &Settings, f: &str) -> Res<()> {
         ]));
     }
 
-    // the release key lives on halo: this sends manifest bytes and gets
-    // base64 back, the token on curl's stdin, never its command line
-    let token = std::fs::read_to_string(&s.signer_token_file)
-        .map_err(|e| r.fail(1, format_args!("cannot read the signer token from {}: {e}", s.signer_token_file)))?;
-    let config = format!("header = \"Authorization: Bearer {}\"\n", token.trim_end_matches('\n'));
-    let mut curl = r.cmd("curl");
-    curl.args(["-sS", "--fail-with-body", "-X", "POST", "--data-binary", &format!("@{f}"), "-K", "-", "-H"]);
-    curl.arg(format!("X-Pulsar-Name: {f}"));
-    if !s.signer_ca_file.is_empty() {
-        curl.args(["--cacert", &s.signer_ca_file]);
-    }
-    curl.arg(format!("{}/sign-blob", s.signer_url));
-    let (status, answer) = r.output_given(&mut curl, Some(config.as_bytes()))?;
-    if status != 0 {
-        return Err(r.fail(status, format_args!("the signer did not sign {f} (curl status {status})")));
-    }
-    let answer: Option<Value> = serde_json::from_slice(&answer).ok();
-    let Some(sig) = answer.as_ref().and_then(|a| a["signature"].as_str()).filter(|sig| !sig.is_empty()) else {
-        return Err(r.fail(1, format_args!("signer returned no signature for {f}")));
+    let sig = if !s.cosign_key.is_empty() {
+        // Emergency local signing with a local copy of the release key: sign
+        // with cosign locally (no tlog upload here) so the exact same Rekor +
+        // v0.3 bundle + verify-blob pipeline runs below as with halo.
+        r.must(r.cmd("cosign").args([
+            "sign-blob",
+            "--yes",
+            "--key",
+            &s.cosign_key,
+            "--tlog-upload=false",
+            "--output-signature",
+            &format!("{f}.sig"),
+            f,
+        ]))?;
+        let raw = std::fs::read_to_string(format!("{f}.sig"))
+            .map_err(|e| r.fail(1, format_args!("cannot read {f}.sig written by cosign: {e}")))?;
+        let sig = raw.trim().to_string();
+        if sig.is_empty() {
+            return Err(r.fail(1, format_args!("cosign wrote an empty signature for {f}")));
+        }
+        sig
+    } else {
+        // the release key lives on halo: this sends manifest bytes and gets
+        // base64 back, the token on curl's stdin, never its command line
+        let token = std::fs::read_to_string(&s.signer_token_file)
+            .map_err(|e| r.fail(1, format_args!("cannot read the signer token from {}: {e}", s.signer_token_file)))?;
+        let config = format!("header = \"Authorization: Bearer {}\"\n", token.trim_end_matches('\n'));
+        let mut curl = r.cmd("curl");
+        curl.args(["-sS", "--fail-with-body", "-X", "POST", "--data-binary", &format!("@{f}"), "-K", "-", "-H"]);
+        curl.arg(format!("X-Pulsar-Name: {f}"));
+        if !s.signer_ca_file.is_empty() {
+            curl.args(["--cacert", &s.signer_ca_file]);
+        }
+        curl.arg(format!("{}/sign-blob", s.signer_url));
+        let (status, answer) = r.output_given(&mut curl, Some(config.as_bytes()))?;
+        if status != 0 {
+            return Err(r.fail(status, format_args!("the signer did not sign {f} (curl status {status})")));
+        }
+        let answer: Option<Value> = serde_json::from_slice(&answer).ok();
+        let Some(sig) = answer.as_ref().and_then(|a| a["signature"].as_str()).filter(|sig| !sig.is_empty()) else {
+            return Err(r.fail(1, format_args!("signer returned no signature for {f}")));
+        };
+        std::fs::write(format!("{f}.sig"), format!("{sig}\n"))
+            .map_err(|e| r.fail(1, format_args!("cannot write {f}.sig: {e}")))?;
+        sig.to_string()
     };
-    std::fs::write(format!("{f}.sig"), format!("{sig}\n")).map_err(|e| r.fail(1, format_args!("cannot write {f}.sig: {e}")))?;
 
     // Recorded in Rekor from here, then checked the way the site tells
     // users to: the committed key and the log's proof.
     let entry = format!("{f}.rekor.json");
-    if !rekor_log(r, s, f, sig, &entry)? {
+    if !rekor_log(r, s, f, &sig, &entry)? {
         return Err(r.fail(1, format_args!("could not record the signature on {f} in Rekor ({})", s.rekor_url)));
     }
-    rekor_bundle(r, f, sig, &entry, &format!("{f}.sigstore.json"))?;
+    rekor_bundle(r, f, &sig, &entry, &format!("{f}.sigstore.json"))?;
     let _ = std::fs::remove_file(&entry);
 
     let mut verify = r.cmd("cosign");

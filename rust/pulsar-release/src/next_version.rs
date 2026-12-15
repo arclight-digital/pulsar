@@ -17,7 +17,10 @@ pub const HELP: &str = include_str!("help/next-version.txt");
 const USAGE: &str = "usage: next-version.sh [--fedora N] [--channel scheduled|manual] <image>";
 
 pub fn main(args: &[String]) -> R {
-    let mut fedora = run::var_or("FEDORA_VERSION", "45");
+    let mut fedora = match run::repo() {
+        Ok(repo) => crate::default_fedora_version(&repo),
+        Err(_) => run::var_or("FEDORA_VERSION", "45"),
+    };
     let mut channel = run::var_or("PULSAR_CHANNEL", "scheduled");
     // The image is the argument and nothing else: nightly exports its own
     // IMAGE, so one inherited from the environment answered for a missing

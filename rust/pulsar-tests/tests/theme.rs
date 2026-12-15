@@ -2679,4 +2679,101 @@ console.log('ok');
 "#,
         );
     }
+
+    // bats test_tags=node
+    #[test]
+    fn extension_keeps_shell_css_theming_alive_when_glass_init_throws() {
+        setup();
+        shell_js(
+            "extension_keeps_shell_css_theming_alive_",
+            r#"const {load, fake, provide, Signals, fakeLoop} = await import(process.env.HARNESS);
+const {default: assert} = await import('node:assert/strict');
+let cleared = 0, warnings = [];
+console.warn = msg => warnings.push(String(msg));
+provide('glass', {
+    Glass: class { constructor() { throw new Error('cogl api changed'); } },
+    LockGlass: class { static stopReleased() {} constructor() { throw new Error('lock api changed'); } },
+});
+provide('GLib', fake('GLib', {...fakeLoop(), PRIORITY_DEFAULT: 0, SOURCE_REMOVE: false}));
+const UUID = 'pulsar-theme@arclight.digital';
+provide('extensionUtils', {ExtensionState: {ACTIVE: 1, INACTIVE: 2, DEACTIVATING: 7}});
+provide('main', fake('main', {
+    extensionManager: {lookup: () => ({state: 1})},
+    sessionMode: Object.assign(new Signals(), {isLocked: false}),
+}));
+provide('extension', {
+    Extension: class { get uuid() { return UUID; } getSettings() { return fake('settings'); } },
+    InjectionManager: class { clear() { cleared++; } },
+});
+const {default: Theme} = await load(`${process.env.EXT}/extension.js`);
+const theme = new Theme();
+theme.enable();
+assert.equal(cleared, 1);
+assert.equal(theme._glass, null);
+assert.ok(warnings.some(w => w.includes('pulsar-theme: glass: init failed: cogl api changed')));
+theme.disable();
+console.log('ok');
+"#,
+        );
+    }
+
+    // bats test_tags=node
+    #[test]
+    fn glass_missing_shell_hook_warns_without_aborting_other_hooks() {
+        setup();
+        shell_js(
+            "glass_missing_shell_hook_warns_without_a",
+            r#"const {load, fake, provide, FakeActor, Signals} = await import(process.env.HARNESS);
+const {default: assert} = await import('node:assert/strict');
+const warnings = [];
+console.warn = msg => warnings.push(String(msg));
+const makeClass = methods => {
+    class C {}
+    for (const m of methods) C.prototype[m] = function () {};
+    return C;
+};
+provide('popupMenu', {PopupMenu: makeClass(['open'])});
+provide('slider', {Slider: makeClass(['vfunc_repaint'])});
+provide('messageTray', {MessageTray: makeClass(['_showNotification'])});
+provide('switcherPopup', {SwitcherPopup: makeClass(['show'])});
+provide('altTab', {AppSwitcherPopup: makeClass(['_createThumbnails'])});
+provide('workspaceSwitcherPopup', {WorkspaceSwitcherPopup: makeClass(['display'])});
+provide('modalDialog', {ModalDialog: makeClass(['open'])});
+// Simulate GNOME renaming CloseDialog._initDialog
+provide('closeDialog', {CloseDialog: makeClass([])});
+provide('appDisplay', {AppFolderDialog: makeClass(['popup'])});
+provide('ibusCandidatePopup', {CandidatePopup: makeClass(['open'])});
+provide('messageList', {NotificationMessageGroup: makeClass(['_addNotification'])});
+provide('dash', {DashItemContainer: makeClass(['showLabel'])});
+provide('Meta', fake('Meta', {WindowType: {NORMAL: 0, DIALOG: 3, MODAL_DIALOG: 4, UTILITY: 5}, LaterType: {BEFORE_REDRAW: 0}}));
+provide('main', fake('main', {
+    sessionMode: Object.assign(new Signals(), {isLocked: false, isGreeter: false, currentMode: 'user'}),
+    layoutManager: Object.assign(new Signals(), {uiGroup: new FakeActor(), panelBox: new Signals(), monitors: []}),
+    overview: Object.assign(new Signals(), {dash: null}),
+    panel: Object.assign(new Signals(), {statusArea: {}}),
+    osdWindowManager: {_osdWindows: []},
+    screenshotUI: null,
+}));
+globalThis.global = {
+    stage: Object.assign(new Signals(), {context: fake('context')}),
+    backend: new Signals(),
+    display: new Signals(),
+    workspace_manager: new Signals(),
+    compositor: {get_laters: () => ({add: () => 1, remove: () => {}})},
+    get_window_actors: () => [],
+};
+const {Glass} = await load(`${process.env.EXT}/glass.js`);
+const hooked = [];
+const injections = {overrideMethod(_p, name) { hooked.push(name); }, clear() {}};
+const settings = Object.assign(new Signals(), {get_boolean: () => false, get_double: () => 0.5});
+const g = new Glass(settings, injections);
+assert.ok(warnings.some(w => w.includes('pulsar-theme: glass: missing hook _initDialog')), warnings.join('\n'));
+assert.ok(hooked.includes('open'));
+assert.ok(hooked.includes('showLabel'));
+assert.ok(!hooked.includes('_initDialog'));
+g.destroy();
+console.log('ok');
+"#,
+        );
+    }
 }

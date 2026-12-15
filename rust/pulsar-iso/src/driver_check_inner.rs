@@ -142,7 +142,78 @@ fn run(r: &Runner) -> Res<()> {
         "patch",
         "cpio",
     ])? {
-        return Err(unknown(r, &format!("kernel-devel-{kv} or the compilers would not install")));
+        // Mirrors sometimes lag Silverblue's compose by hours; fall back to
+        // signed Fedora Koji packages the same way Containerfile.nvidia phase 1 does.
+        let installed_via_koji = (|| -> Res<bool> {
+            let (s_ver, ver_out) = r.output(r.cmd("rpm").args(["-q", "--qf", "%{VERSION}", "kernel-core"]))?;
+            let (s_rel, rel_out) = r.output(r.cmd("rpm").args(["-q", "--qf", "%{RELEASE}", "kernel-core"]))?;
+            let (s_arch, arch_out) = r.output(r.cmd("rpm").args(["-q", "--qf", "%{ARCH}", "kernel-core"]))?;
+            let ver = String::from_utf8_lossy(&ver_out).trim().to_string();
+            let rel = String::from_utf8_lossy(&rel_out).trim().to_string();
+            let arch = String::from_utf8_lossy(&arch_out).trim().to_string();
+            if s_ver != 0 || s_rel != 0 || s_arch != 0 || ver.is_empty() || rel.is_empty() || arch.is_empty() {
+                return Ok(false);
+            }
+            let (s_ql, ql_out) = r.output(r.cmd("rpm").args(["-ql", "fedora-gpg-keys"]))?;
+            let suffix = format!("/RPM-GPG-KEY-fedora-{fv}-primary");
+            let Some(fkey) = (s_ql == 0)
+                .then(|| String::from_utf8_lossy(&ql_out).lines().find(|l| l.ends_with(&suffix)).map(str::to_string))
+                .flatten()
+            else {
+                return Ok(false);
+            };
+            if !Path::new(&fkey).is_file() || r.status(r.cmd("rpm").args(["--import", &fkey]))? != 0 {
+                return Ok(false);
+            }
+            let gnupg = w.join("gnupg");
+            let _ = std::fs::create_dir_all(&gnupg);
+            let (s_gpg, gpg_out) = r.output(
+                r.cmd("gpg").args(["--show-keys", "--with-colons", &fkey]).env("GNUPGHOME", &gnupg),
+            )?;
+            let kid = (s_gpg == 0)
+                .then(|| {
+                    String::from_utf8_lossy(&gpg_out).lines().find_map(|l| {
+                        let mut parts = l.split(':');
+                        if parts.next() == Some("pub") {
+                            let id = parts.nth(3)?;
+                            (id.len() > 8).then(|| id[8..].to_ascii_lowercase())
+                        } else {
+                            None
+                        }
+                    })
+                })
+                .flatten();
+            let Some(kid) = kid else { return Ok(false) };
+            let koji = format!("https://kojipkgs.fedoraproject.org/packages/kernel/{ver}/{rel}/data/signed/{kid}/{arch}");
+            let kd = w.join("rpm/kernel-devel.rpm");
+            let kdm = w.join("rpm/kernel-devel-matched.rpm");
+            for (dst, name) in [(&kd, format!("kernel-devel-{kv}.rpm")), (&kdm, format!("kernel-devel-matched-{kv}.rpm"))] {
+                let url = format!("{koji}/{name}");
+                if r.status(r.cmd("curl").args(["-fL", "--retry", "5", "--retry-delay", "3", "--retry-all-errors", "-o"]).arg(dst).arg(&url))? != 0 {
+                    return Ok(false);
+                }
+                if !signed(dst)? {
+                    return Ok(false);
+                }
+            }
+            say(r, &format!("kernel-devel {kv} fetched from koji (signed by Fedora {fv} key)"))?;
+            dnf(&[
+                "-y",
+                "-q",
+                "install",
+                &kd.to_string_lossy(),
+                &kdm.to_string_lossy(),
+                "gcc",
+                "gcc-c++",
+                "elfutils-libelf-devel",
+                "make",
+                "patch",
+                "cpio",
+            ])
+        })()?;
+        if !installed_via_koji {
+            return Err(unknown(r, &format!("kernel-devel-{kv} or the compilers would not install")));
+        }
     }
     // rpmfusion's release package from its mirror, checked against
     // rpmfusion's key from Fedora's own distribution-gpg-keys
@@ -154,8 +225,15 @@ fn run(r: &Runner) -> Res<()> {
         return Err(unknown(r, &format!("no rpmfusion nonfree key for Fedora {fv} in distribution-gpg-keys")));
     }
     let release = w.join("rpm/rpmfusion-nonfree-release.rpm");
-    let url = format!("https://mirrors.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-{fv}.noarch.rpm");
-    if r.status(r.cmd("curl").args(["-fsSL", "--retry", "3", "-o"]).arg(&release).arg(url))? != 0 {
+    let mut fetched = false;
+    for host in ["mirrors.rpmfusion.org", "download1.rpmfusion.org"] {
+        let url = format!("https://{host}/nonfree/fedora/rpmfusion-nonfree-release-{fv}.noarch.rpm");
+        if r.status(r.cmd("curl").args(["-fsSL", "--retry", "3", "-o"]).arg(&release).arg(url))? == 0 {
+            fetched = true;
+            break;
+        }
+    }
+    if !fetched {
         return Err(unknown(r, &format!("rpmfusion-nonfree-release-{fv} would not download")));
     }
     if !signed(&release)? {

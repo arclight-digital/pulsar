@@ -131,9 +131,15 @@ pub fn fedora_tools(pkg: &str, files: &[&str], dir: &str) -> Result<String, Stri
         std::fs::create_dir_all(format!("{dir}/{d}")).map_err(|e| format!("could not create {dir}/{d}: {e}"))?;
     }
     let rpm_dir = format!("--destdir={dir}/rpm");
-    match status("dnf5", &["download", "-y", "--enablerepo=updates-archive", &rpm_dir, pkg])? {
-        0 => {}
-        rc => return Err(format!("dnf5 download {pkg} exited {rc}")),
+    for attempt in 1..=3u64 {
+        match status("dnf5", &["download", "-y", "--enablerepo=updates-archive", &rpm_dir, pkg])? {
+            0 => break,
+            rc if attempt == 3 => return Err(format!("dnf5 download {pkg} exited {rc} after 3 attempts")),
+            rc => {
+                eprintln!("attempt {attempt} failed (dnf5 download {pkg}, exit {rc}); retrying");
+                std::thread::sleep(std::time::Duration::from_secs(attempt * 15));
+            }
+        }
     }
     let rpm = format!("{dir}/rpm/{pkg}.rpm");
     let fed = output("rpm", &["-E", "%fedora"])?;

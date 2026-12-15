@@ -358,7 +358,7 @@ fn not_root_and_no_signer_are_refused_before_anything_runs() {
     assert_eq!(code(&o), 2);
     assert_eq!(
         err(&o),
-        "build-iso: no signer configured: pass --signer-url and --signer-token-file, or --keyless (this pipeline always signs ISOs)\n"
+        "build-iso: no signer configured: pass --signer-url and --signer-token-file, --cosign-key, or --keyless (this pipeline always signs ISOs)\n"
     );
     let o = i.build(&["--keyless", "--variant", "vanilla"], &[("GRAPHROOT", "/var/mnt/podman")]);
     assert_eq!(code(&o), 2);
@@ -733,4 +733,43 @@ fn the_upload_settings_are_set_for_the_commands_after_the_first_upload_too() {
     assert_eq!(code(&o), 0, "{}", both(&o));
     let seen: Vec<String> = i.t.log_lines().into_iter().filter(|l| l.starts_with("cosign sees")).collect();
     assert_eq!(seen, ["cosign sees none none", "cosign sees when_required auto"]);
+}
+
+#[test]
+fn cosign_key_signs_locally_logs_to_rekor_verifies_and_publishes_latest() {
+    let i = setup("cosign-key");
+    let key = i.t.file("cosign.key", b"-----BEGIN ENCRYPTED COSIGN PRIVATE KEY-----\n");
+    let ks = key.display().to_string();
+    // Invalid combinations and missing key fail upfront before skopeo/podman.
+    let o = i.build(&["--variant", "vanilla", "--cosign-key", &ks, "--keyless"], &[]);
+    assert_eq!(code(&o), 2);
+    assert!(err(&o).contains("cannot combine --keyless and --cosign-key"), "{}", err(&o));
+    let o = i.build(&["--variant", "vanilla", "--cosign-key", "/no/such/key"], &[]);
+    assert_eq!(code(&o), 2);
+    assert!(err(&o).contains("cannot read --cosign-key /no/such/key"), "{}", err(&o));
+    assert!(!i.t.log().contains("skopeo"));
+
+    // Valid --cosign-key with --push signs dated and -latest via cosign sign-blob,
+    // logs both to Rekor, verifies both against keys/cosign.pub, and updates -latest.
+    i.t.standin(
+        "cosign",
+        r#"case "$1" in
+  sign-blob) while [ $# -gt 0 ]; do case "$1" in --output-signature) echo TUVVQ0lRRHNpZw== > "$2";; esac; shift; done ;;
+  verify-blob) exit ${VERIFY_RC:-0} ;;
+esac"#,
+    );
+    let o = i.build(
+        &["--variant", "vanilla", "--cosign-key", &ks, "--push"],
+        &[("R2_BUCKET", "bkt"), ("R2_ACCOUNT_ID", "acct"), ("AWS_ACCESS_KEY_ID", "K")],
+    );
+    assert_eq!(code(&o), 0, "{}", both(&o));
+    let log = i.t.log();
+    assert!(!log.contains("/sign-blob"), "{log}");
+    assert_eq!(
+        i.t.log_lines().iter().filter(|l| l.starts_with("cosign [sign-blob]") && l.contains("[--tlog-upload=false]")).count(),
+        2,
+        "{log}"
+    );
+    assert_eq!(i.t.log_lines().iter().filter(|l| l.starts_with("cosign [verify-blob]")).count(), 2, "{log}");
+    assert!(out(&o).ends_with(&format!("\n==> published pulsar-{VERSION}-x86_64.iso and pulsar-latest-x86_64.iso\n")));
 }

@@ -19,11 +19,81 @@
 //! that could not be reclaimed; else the status of the step that failed
 //! (check.sh, dnf, build-iso.sh).
 
-use crate::run::{self, fail, R};
-use std::path::PathBuf;
+use crate::run::{self, fail, Exit, R};
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
-pub fn main(_args: &[String]) -> R {
+fn readable_nonempty(p: &str) -> bool {
+    !p.is_empty()
+        && nix::unistd::access(Path::new(p), nix::unistd::AccessFlags::R_OK).is_ok()
+        && std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.len() > 0)
+}
+
+fn preflight(channel: &str, explicit: bool) -> R<bool> {
+    let mut bad = false;
+    let url = run::var("PULSAR_SIGNER_URL");
+    let token_file = run::var("PULSAR_SIGNER_TOKEN_FILE");
+    let cosign_key = run::var("PULSAR_COSIGN_KEY");
+
+    if explicit {
+        run::line("preflight: the credentials this week needs")?;
+    }
+
+    if url.is_empty() && !cosign_key.is_empty() {
+        if nix::unistd::access(Path::new(&cosign_key), nix::unistd::AccessFlags::R_OK).is_ok() {
+            run::line(&format!("cosign key: readable at {cosign_key}"))?;
+        } else {
+            run::say(&format!("FATAL: cannot read PULSAR_COSIGN_KEY ({cosign_key})"));
+            bad = true;
+        }
+    } else if !url.is_empty() && readable_nonempty(&token_file) {
+        let ca = run::var("PULSAR_SIGNER_CA_FILE");
+        let work_tmp = run::temp_dir("pulsar-weekly-")?;
+        let auth = work_tmp.join("auth-header");
+        let tok = std::fs::read_to_string(&token_file).unwrap_or_default();
+        let tok = tok.trim_end_matches('\n');
+        run::secret_file(&auth, format!("Authorization: Bearer {tok}\n").as_bytes())
+            .map_err(|e| {
+                run::say(&format!("cannot write {}: {e}", auth.display()));
+                Exit(1)
+            })?;
+        let mut cert = run::cmd("curl");
+        cert.args(["-fsS", "--max-time", "20"]);
+        if std::fs::metadata(&ca).is_ok_and(|m| m.is_file() && m.len() > 0) {
+            cert.args(["--cacert", &ca]);
+        }
+        cert.args(["-o", "/dev/null", "-H"])
+            .arg(format!("@{}", auth.to_string_lossy()))
+            .arg(format!("{}/cert", url.strip_suffix('/').unwrap_or(&url)))
+            .stderr(Stdio::null());
+        let ok = run::status(&mut cert) == 0;
+        let _ = std::fs::remove_file(&auth);
+        if ok {
+            run::line(&format!("signer: answers at {url}"))?;
+        } else {
+            run::say(&format!(
+                "FATAL: the signer at {url} did not answer /cert with this token (address, TLS certificate or token); \
+                 signing would fail after building the ISO"
+            ));
+            bad = true;
+        }
+    } else if explicit {
+        run::line("signer: not configured here; not checked")?;
+    }
+
+    if channel == "scheduled" || explicit {
+        match crate::check_r2_preflight()? {
+            Some(true) => {}
+            Some(false) => bad = true,
+            None if explicit => run::line("r2: not configured here; not checked")?,
+            None => {}
+        }
+    }
+
+    Ok(!bad)
+}
+
+pub fn main(args: &[String]) -> R {
     // cloud-init's runcmd sets no $HOME, and the aws CLI build-iso.sh
     // publishes through expands ~ for its config and cache.
     crate::home_from_passwd()?;
@@ -52,6 +122,15 @@ pub fn main(_args: &[String]) -> R {
         c => return fail(2, &format!("PULSAR_CHANNEL={c} is not scheduled or manual")),
     }
 
+    if args.len() > 1 {
+        return fail(2, &format!("weekly.sh takes at most one argument and got {}: {}", args.len(), args.join(" ")));
+    }
+    match args.first().map(String::as_str).unwrap_or("") {
+        "" => {}
+        "--preflight" => return if preflight(&channel, true)? { Ok(()) } else { Err(Exit(1)) },
+        a => return fail(2, &format!("unknown argument: {a}. weekly.sh takes --preflight or no argument at all.")),
+    }
+
     let started = std::time::Instant::now();
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, false);
     run::line(&format!("pulsar weekly ISO build starting {now} ({channel})"))?;
@@ -62,6 +141,10 @@ pub fn main(_args: &[String]) -> R {
     // Same gate as the nightly: an ISO signed from a repo state that cannot
     // pass its own checks is not a state this allows.
     run::check(&mut run::cmd(repo.join("scripts/check.sh")))?;
+
+    if !preflight(&channel, false)? {
+        return fail(1, "preflight failed; see above");
+    }
 
     let kind = run::var_or("PULSAR_ISO_KIND", "installer");
     if kind != "installer" && kind != "anaconda" {
@@ -83,9 +166,23 @@ pub fn main(_args: &[String]) -> R {
     for (variant, img) in [("vanilla", &image), ("nvidia", &image_nvidia)] {
         let mut build = run::cmd(repo.join("scripts/build-iso.sh"));
         build.args(["--kind", &kind, "--variant", variant, "--image", img]).arg("--work").arg(&work);
-        build.arg("--signer-url").arg(run::need("PULSAR_SIGNER_URL")?);
-        build.arg("--signer-token-file").arg(run::need("PULSAR_SIGNER_TOKEN_FILE")?);
-        build.arg("--signer-ca-file").arg(run::need("PULSAR_SIGNER_CA_FILE")?);
+        let cosign_key = run::var("PULSAR_COSIGN_KEY");
+        let signer_url = run::var("PULSAR_SIGNER_URL");
+        if signer_url.is_empty() && !cosign_key.is_empty() {
+            build.arg("--cosign-key").arg(&cosign_key);
+        } else {
+            let signer_url = run::need("PULSAR_SIGNER_URL")?;
+            build.arg("--signer-url").arg(&signer_url);
+            build.arg("--signer-token-file").arg(run::need("PULSAR_SIGNER_TOKEN_FILE")?);
+            let signer_ca = if signer_url.starts_with("https://") {
+                run::need("PULSAR_SIGNER_CA_FILE")?
+            } else {
+                run::var("PULSAR_SIGNER_CA_FILE")
+            };
+            if !signer_ca.is_empty() {
+                build.arg("--signer-ca-file").arg(signer_ca);
+            }
+        }
         // --push on a manual run would overwrite a signed release.
         if channel == "manual" {
             run::note(&format!("manual run: building {variant} but publishing nothing"));

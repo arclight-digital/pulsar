@@ -508,3 +508,42 @@ fn promote_is_gone_the_build_host_releases_a_gated_night() {
     assert_eq!(o.status, 2, "{}", o.stderr);
     assert!(s.calls().is_empty(), "{}", s.calls());
 }
+
+#[test]
+fn gated_night_surfaces_preflight_warnings_before_handoff_and_allows_plain_http_signer() {
+    let Some(mut s) = setup() else { return };
+    let tok = s.t.p("git.token");
+    write(&tok, "sekrit-git\n");
+    s.t.setenv("PULSAR_GIT_TOKEN_FILE", &tok);
+    s.t.setenv("PULSAR_GATE", "1");
+    s.t.setenv("PULSAR_SIGNER_URL", "http://127.0.0.1:8099");
+    let exp = s.t.sh("date -u -d '+5 days' '+%Y-%m-%d %H:%M:%S UTC'");
+    s.t.setenv("GH_EXPIRY", &exp);
+    s.t.stub(
+        "curl",
+        r#"#!/usr/bin/env bash
+out=/dev/null hdr=/dev/null url=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift ;;
+    -D) hdr="$2"; shift ;;
+    -w|-H|--max-time|--retry|--cacert) shift ;;
+    http*) url="$1" ;;
+  esac
+  shift
+done
+printf 'HTTP/2 200\r\ngithub-authentication-token-expiration: %s\r\n' "${GH_EXPIRY}" > "${hdr}"
+printf '{"permissions":{"push":true}}' > "${out}"
+printf 200
+"#,
+    );
+    let o = s.night(&[("PULSAR_SIGNER_CA_FILE", UNSET)]);
+    ok(&o);
+    assert_eq!(last(&o, 1), format!("gate: pending {VERSION}"));
+    assert_eq!(last(&o, 2), format!("gate: handoff {VERSION}"));
+    assert!(last(&o, 3).starts_with("gate: warning the site commit token expires in "), "{}", o.output);
+    let b = s.called("build ", "");
+    assert_eq!(b.len(), 1, "{}", s.calls());
+    assert!(b[0].contains("--signer-url http://127.0.0.1:8099"), "{}", b[0]);
+    assert!(!b[0].contains("--signer-ca-file"), "{}", b[0]);
+}

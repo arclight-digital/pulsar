@@ -372,16 +372,24 @@ fn the_live_session_s_extension_declares_the_shell_the_image_carries_and_the_bui
     let live = e.real.join("system_files.installer/usr/share/gnome-shell/extensions/pulsar-live@arclight.digital/metadata.json");
     let theme = e.real.join("system_files/usr/share/gnome-shell/extensions/pulsar-theme@arclight.digital/metadata.json");
     let jqc = |f: &Path| run(e.cmd(Path::new("jq"), &[]).args(["-c", ".\"shell-version\""]).arg(f)).output;
-    assert_eq!(jqc(&live), jqc(&theme));
-    let o = live_shell_check(&e, "51.1");
-    assert_eq!(o.status, 0, "{}", o.output);
-    let o = live_shell_check(&e, "50.2");
-    assert_eq!(o.status, 0, "{}", o.output);
-    let o = live_shell_check(&e, "52.0");
+    let declared = jqc(&live);
+    assert_eq!(declared, jqc(&theme));
+    let majors: Vec<u32> = serde_json::from_str::<Vec<String>>(declared.trim())
+        .expect("shell-version JSON array")
+        .into_iter()
+        .map(|s| s.parse::<u32>().expect("numeric shell major"))
+        .collect();
+    assert!(!majors.is_empty(), "{declared}");
+    for m in &majors {
+        let o = live_shell_check(&e, &format!("{m}.1"));
+        assert_eq!(o.status, 0, "shell {m}.1: {}", o.output);
+    }
+    let next = majors.iter().copied().max().unwrap() + 1;
+    let o = live_shell_check(&e, &format!("{next}.0"));
     assert_eq!(o.status, 1, "{}", o.output);
     assert_eq!(
         o.output.lines().find(|l| !l.is_empty()).unwrap_or(""),
-        "FATAL: the pulsar-live extension does not declare GNOME Shell 52"
+        format!("FATAL: the pulsar-live extension does not declare GNOME Shell {next}")
     );
 }
 

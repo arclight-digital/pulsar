@@ -146,11 +146,12 @@ pub fn main(args: &[String]) -> R {
     let slug = site_repo.strip_prefix("https://github.com/").unwrap_or(&site_repo);
     let slug = slug.strip_suffix(".git").unwrap_or(slug).to_string();
 
+    let fedora = crate::default_fedora_version(&repo);
     let mut n = Night {
         repo,
         image,
         image_nvidia,
-        fedora: run::var_or("FEDORA_VERSION", "45"),
+        fedora,
         work: run::var_or("PULSAR_BUILD_WORK", "/var/mnt/pulsar-build"),
         // Scratch for this itself, a header file or two: not ${WORK}.
         work_tmp: run::temp_dir("pulsar-nightly-")?,
@@ -412,9 +413,17 @@ impl Night {
 
         let mut build = self.cmd(self.repo.join("scripts/build.sh"));
         build.args(["--variant", "all", "--version", &self.version, "--image", &self.image, "--image-nvidia", &self.image_nvidia]);
-        build.arg("--signer-url").arg(run::need("PULSAR_SIGNER_URL")?);
+        let signer_url = run::need("PULSAR_SIGNER_URL")?;
+        build.arg("--signer-url").arg(&signer_url);
         build.arg("--signer-token-file").arg(run::need("PULSAR_SIGNER_TOKEN_FILE")?);
-        build.arg("--signer-ca-file").arg(run::need("PULSAR_SIGNER_CA_FILE")?);
+        let signer_ca = if signer_url.starts_with("https://") {
+            run::need("PULSAR_SIGNER_CA_FILE")?
+        } else {
+            run::var("PULSAR_SIGNER_CA_FILE")
+        };
+        if !signer_ca.is_empty() {
+            build.arg("--signer-ca-file").arg(signer_ca);
+        }
         build.args(["--work", &self.work, "--push"]);
         // :latest and :44 are what a machine follows: a manual build
         // publishes its version tag and nothing else, until promoted.
@@ -443,6 +452,9 @@ impl Night {
         // deleted as soon as the pending line is printed: keep its shape.
         self.finish_night()?;
         if gate() {
+            if !self.preflight_warnings.is_empty() {
+                run::line(&format!("gate: warning {}", self.preflight_warnings))?;
+            }
             run::line(&format!("gate: handoff {}", self.version))?;
             run::line(&format!("gate: pending {}", self.version))?;
         }
@@ -806,6 +818,13 @@ impl Night {
             }
         } else {
             run::line("site commit token: not configured here; not checked")?;
+        }
+
+        // The R2 artifacts bucket (SBOM baseline, changelogs, ISOs).
+        match crate::check_r2_preflight()? {
+            Some(true) => {}
+            Some(false) => bad = true,
+            None => run::line("r2: not configured here; not checked")?,
         }
 
         for file in ["auth-header", "gh-headers", "gh-body"] {

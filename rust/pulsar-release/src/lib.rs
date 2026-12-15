@@ -99,3 +99,102 @@ pub fn home_from_passwd() -> R {
         None => run::fail(2, &format!("no $HOME and no passwd entry for uid {uid}")),
     }
 }
+
+/// `FEDORA_VERSION` from the environment, else the first `ARG FEDORA_VERSION=`
+/// in `Containerfile`, falling back to `"45"` if unreadable.
+pub fn default_fedora_version(repo: &std::path::Path) -> String {
+    let v = run::var("FEDORA_VERSION");
+    if !v.is_empty() {
+        return v;
+    }
+    if let Ok(t) = std::fs::read_to_string(repo.join("Containerfile")) {
+        if let Some(found) = t
+            .lines()
+            .find_map(|l| l.strip_prefix("ARG FEDORA_VERSION="))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return found.to_string();
+        }
+    }
+    "45".into()
+}
+
+/// Check R2 bucket reachability and credentials upfront (via `aws s3api head-bucket`).
+/// Returns `Ok(None)` if neither `R2_BUCKET` nor `R2_CREDENTIALS_FILE` is configured,
+/// `Ok(Some(true))` if reachable, or `Ok(Some(false))` after logging a `FATAL:` line.
+pub fn check_r2_preflight() -> R<Option<bool>> {
+    use std::collections::BTreeMap;
+    use std::path::Path;
+    use std::process::Stdio;
+
+    let mut env_map: BTreeMap<String, String> = std::env::vars().collect();
+    let cred_file = env_map.get("R2_CREDENTIALS_FILE").cloned().unwrap_or_default();
+    if !cred_file.is_empty() {
+        if nix::unistd::access(Path::new(&cred_file), nix::unistd::AccessFlags::R_OK).is_err() {
+            run::say(&format!("FATAL: cannot read R2_CREDENTIALS_FILE ({cred_file})"));
+            return Ok(Some(false));
+        }
+        const SCRIPT: &str = r#"set -euo pipefail; set -a; . "$1" >&2; set +a; exec env -0"#;
+        let (status, out) = run::stdout_bytes(
+            run::cmd("bash").args(["-c", SCRIPT, run::program(), &cred_file]).env_remove("BASH_ENV"),
+        );
+        if status != 0 {
+            run::say(&format!("FATAL: cannot read R2 credentials from {cred_file} (bash exited {status})"));
+            return Ok(Some(false));
+        }
+        env_map.clear();
+        for pair in out.split(|b| *b == 0) {
+            if pair.is_empty() {
+                continue;
+            }
+            let s = String::from_utf8_lossy(pair);
+            if let Some((k, v)) = s.split_once('=') {
+                env_map.insert(k.to_string(), v.to_string());
+            }
+        }
+    }
+
+    let get = |k: &str| env_map.get(k).cloned().filter(|v| !v.is_empty());
+    let bucket = get("R2_BUCKET");
+    if bucket.is_none() && cred_file.is_empty() {
+        return Ok(None);
+    }
+    let Some(bucket) = bucket else {
+        run::say("FATAL: R2_CREDENTIALS_FILE is set but R2_BUCKET is empty");
+        return Ok(Some(false));
+    };
+    let endpoint = get("R2_ENDPOINT")
+        .or_else(|| get("R2_ACCOUNT_ID").map(|a| format!("https://{a}.r2.cloudflarestorage.com")));
+    let key = get("AWS_ACCESS_KEY_ID").or_else(|| get("R2_ACCESS_KEY_ID"));
+    let secret = get("AWS_SECRET_ACCESS_KEY").or_else(|| get("R2_SECRET_ACCESS_KEY"));
+    let (Some(endpoint), Some(key)) = (endpoint, key) else {
+        run::say("FATAL: R2_BUCKET is set but R2_ENDPOINT/R2_ACCOUNT_ID or R2 credentials are missing");
+        return Ok(Some(false));
+    };
+    if which::which("aws").is_err() {
+        run::say("FATAL: R2 is configured but aws CLI is missing from PATH");
+        return Ok(Some(false));
+    }
+
+    let mut head = run::cmd("aws");
+    head.args(["s3api", "head-bucket", "--bucket", &bucket, "--endpoint-url", &endpoint])
+        .env("AWS_ACCESS_KEY_ID", &key)
+        .env("AWS_DEFAULT_REGION", "auto")
+        .env("AWS_REQUEST_CHECKSUM_CALCULATION", "when_required")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    if let Some(sec) = secret {
+        head.env("AWS_SECRET_ACCESS_KEY", sec);
+    }
+    if run::status(&mut head) == 0 {
+        run::line(&format!("r2: bucket {bucket} reachable"))?;
+        Ok(Some(true))
+    } else {
+        run::say(&format!(
+            "FATAL: R2 bucket {bucket} at {endpoint} is not reachable with these credentials \
+             (aws s3api head-bucket failed); publishing would fail after building"
+        ));
+        Ok(Some(false))
+    }
+}

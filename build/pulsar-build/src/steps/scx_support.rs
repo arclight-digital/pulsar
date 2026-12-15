@@ -13,6 +13,10 @@ const MARK: &str = "/usr/lib/pulsar/scx-supported";
 pub fn run() -> StepResult {
     set_mode(CHECK, 0o755)?;
     std::fs::create_dir_all("/usr/lib/pulsar").map_err(|e| format!("could not create /usr/lib/pulsar: {e}"))?;
+    if !std::path::Path::new("/usr/bin/scx_bpfland").is_file() {
+        println!("scx: scx-scheds is not installed; scx.service would be skipped");
+        return Ok(());
+    }
     match status(CHECK, &["--image"])? {
         0 => {
             // touch: made if missing, its time now either way

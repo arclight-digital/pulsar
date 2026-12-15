@@ -417,3 +417,63 @@ fn outer_without_podman_is_could_not_tell() {
     let o = d.t.run(&p, &[]);
     assert_eq!((code(&o), err(&o)), (2, "driver-check: could not tell: podman is not installed\n".into()));
 }
+
+#[test]
+fn rpmfusion_falls_back_to_download1_when_mirror_fails() {
+    let d = setup("rpmfusion-origin");
+    d.t.standin(
+        "curl",
+        r#"url="${@: -1}"
+case "$url" in
+  https://mirrors.rpmfusion.org/*) exit 22 ;;
+  https://download1.rpmfusion.org/*) while [ $# -gt 0 ]; do [ "$1" = -o ] && : > "$2"; shift; done; exit 0 ;;
+esac
+exit 1"#,
+    );
+    let o = d.t.run(&d.inner, &[]);
+    assert_eq!(code(&o), 0, "{}", both(&o));
+    let log = d.t.log();
+    assert!(log.contains("https://mirrors.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-45.noarch.rpm"), "{log}");
+    assert!(log.contains("https://download1.rpmfusion.org/nonfree/fedora/rpmfusion-nonfree-release-45.noarch.rpm"), "{log}");
+}
+
+#[test]
+fn kernel_devel_falls_back_to_signed_koji_when_mirrors_lag() {
+    let d = setup("koji-kernel-devel");
+    let fkey = d.t.file("RPM-GPG-KEY-fedora-45-primary", b"fake-key\n");
+    d.t.standin(
+        "rpm",
+        &format!(
+            r#"case "$*" in
+  "-q --qf %{{VERSION}}-%{{RELEASE}}.%{{ARCH}} kernel-core") echo "$KV" ;;
+  "-q --qf %{{VERSION}} kernel-core") echo "7.3.3" ;;
+  "-q --qf %{{RELEASE}} kernel-core") echo "300.fc45" ;;
+  "-q --qf %{{ARCH}} kernel-core") echo "x86_64" ;;
+  "-ql fedora-gpg-keys") echo "{}" ;;
+  "-E %fedora") echo 45 ;;
+  "--import "*) exit 0 ;;
+  *) exit 1 ;;
+esac"#,
+            fkey.display()
+        ),
+    );
+    d.t.standin("gpg", r#"echo "pub:-:4096:1:11112222AABBCCDD:1700000000::::::""#);
+    d.t.standin(
+        "dnf5",
+        r#"case " $* " in
+  *" kernel-devel-"*) exit 1 ;;
+  *" install "*) exit 0 ;;
+  *" download "*)
+    dest=; while [ $# -gt 0 ]; do [ "$1" = --destdir ] && dest="$2"; shift; done
+    cp "$T"/fix/akmod-nvidia-open-*.rpm "${dest}/" ;;
+esac"#,
+    );
+    let o = d.t.run(&d.inner, &[]);
+    assert_eq!(code(&o), 0, "{}", both(&o));
+    let log = d.t.log();
+    assert!(
+        log.contains("https://kojipkgs.fedoraproject.org/packages/kernel/7.3.3/300.fc45/data/signed/aabbccdd/x86_64/kernel-devel-7.3.3-300.fc45.x86_64.rpm"),
+        "{log}"
+    );
+    assert!(out(&o).contains("fetched from koji"), "{}", out(&o));
+}

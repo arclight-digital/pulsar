@@ -45,10 +45,29 @@ use crate::{proc, Fail, R};
 
 const NAME: &str = "boot-check";
 
-const FEDORA: &str = "45";
+fn fedora_version() -> String {
+    if let Ok(v) = std::env::var("FEDORA_VERSION") {
+        let v = v.trim();
+        if !v.is_empty() {
+            return v.to_string();
+        }
+    }
+    let cf = std::path::Path::new(&crate::default_repo()).join("Containerfile");
+    if let Ok(t) = std::fs::read_to_string(cf) {
+        if let Some(found) = t
+            .lines()
+            .find_map(|l| l.strip_prefix("ARG FEDORA_VERSION="))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return found.to_string();
+        }
+    }
+    "45".into()
+}
 
-fn cloud() -> String {
-    format!("https://download.fedoraproject.org/pub/fedora/linux/releases/{FEDORA}/Cloud/x86_64/images")
+fn cloud(fedora: &str) -> String {
+    format!("https://download.fedoraproject.org/pub/fedora/linux/releases/{fedora}/Cloud/x86_64/images")
 }
 
 /// $XDG_CACHE_HOME when it is set, else .cache in the home folder (std's:
@@ -87,10 +106,10 @@ fn io(path: &str) -> impl Fn(std::io::Error) -> Fail + '_ {
 
 /// The Fedora cloud qcow2, fetched once, its hash checked against a CHECKSUM
 /// file signed by Fedora's own key (the one this machine's rpm trusts).
-fn fedora_cloud_image() -> R<String> {
+fn fedora_cloud_image(fedora: &str) -> R<String> {
     let cache = cache()?;
     std::fs::create_dir_all(&cache).map_err(io(&cache))?;
-    let cloud = cloud();
+    let cloud = cloud(fedora);
     // The CHECKSUM file's name from the listing (mirrors format listings
     // differently), then the image's name from the signed CHECKSUM itself.
     let listing = proc::capture(NAME, &["curl", "-fsSL", &format!("{cloud}/")])?;
@@ -103,7 +122,7 @@ fn fedora_cloud_image() -> R<String> {
     let gnupg = proc::private_temp_dir(NAME, "tmp", &tmp)?;
     let r = (|| -> R<String> {
         let keys = proc::capture(NAME, &["rpm", "-ql", "fedora-gpg-keys"])?;
-        let suffix = format!("/RPM-GPG-KEY-fedora-{FEDORA}-primary");
+        let suffix = format!("/RPM-GPG-KEY-fedora-{fedora}-primary");
         let Some(key) = keys.lines().find(|l| l.ends_with(&suffix)).map(str::to_string) else {
             return Err(Fail::Msg(format!("{NAME}: fedora-gpg-keys has no {}", &suffix[1..])));
         };
@@ -454,7 +473,8 @@ fn boot(
         proc::run(NAME, &["podman", "build", "-q", "-t", &tag, &ctx], proc::Sink::Null)?;
         image = tag;
     }
-    let base = fedora_cloud_image()?;
+    let fedora = fedora_version();
+    let base = fedora_cloud_image(&fedora)?;
     let disk = crate::join(work, "disk.qcow2");
     run(&["qemu-img", "create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", &base, &disk, "60G"])?;
     let vars = crate::join(work, "OVMF_VARS.fd");
@@ -537,7 +557,7 @@ write_files:
     listen(port, served.clone())?;
 
     let log = crate::join(work, "serial.log");
-    say(&format!("booting a Fedora {FEDORA} cloud VM to install {image_name}@{}", digest.chars().take(19).collect::<String>()));
+    say(&format!("booting a Fedora {fedora} cloud VM to install {image_name}@{}", digest.chars().take(19).collect::<String>()));
     let memory = a.memory.clone();
     let qemu_argv: Vec<String> = [
         "qemu-kvm",

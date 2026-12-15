@@ -399,12 +399,19 @@ fn podman_vars<'a>(e: &'a Env, pull: &'a str, run: &'a str, got: &'a str) -> Vec
 fn outer_the_base_nightly_sh_builds_on_the_repo_s_series_patches_and_inner_script_and_the_answer() {
     let Some(e) = setup() else { return };
     stub_podman(&e);
+    let fv = std::fs::read_to_string(repo().join("Containerfile"))
+        .expect("Containerfile")
+        .lines()
+        .find_map(|l| l.strip_prefix("ARG FEDORA_VERSION="))
+        .expect("ARG FEDORA_VERSION in Containerfile")
+        .trim()
+        .to_string();
     let got = e.t.join("got").display().to_string();
     let o = e.outer(&podman_vars(&e, "0", "0", &got), &[]);
     assert_eq!(o.status, 0, "{}", o.output);
     let log = e.log();
-    assert!(has_line(&log, "podman pull -q quay.io/fedora-ostree-desktops/silverblue:45"), "{log}");
-    assert!(log_has_line_starting(&log, "podman run --rm -i --pull=never quay.io/fedora-ostree-desktops/silverblue:45 bash -c "), "{log}");
+    assert!(has_line(&log, &format!("podman pull -q quay.io/fedora-ostree-desktops/silverblue:{fv}")), "{log}");
+    assert!(log_has_line_starting(&log, &format!("podman run --rm -i --pull=never quay.io/fedora-ostree-desktops/silverblue:{fv} bash -c ")), "{log}");
     // every file, byte for byte, and nothing else
     let sums = |d: &str| {
         e.sh(&format!(r#"cd "{d}" && find . -type f ! -name .driver-check-inner | sort | xargs sha256sum"#)).output

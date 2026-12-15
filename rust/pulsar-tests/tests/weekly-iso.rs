@@ -246,3 +246,67 @@ fn the_weekly_lets_the_installer_build_go_permissive_on_its_throwaway_builder() 
     assert_eq!(o.status, 0, "{}", o.output);
     assert_eq!(s.calls().lines().filter(|l| *l == "build-iso permissive=1").count(), 2, "{}", s.calls());
 }
+
+#[test]
+fn weekly_preflight_catches_bad_r2_and_bad_signer_before_building() {
+    let Some(mut s) = setup() else { return };
+    let tok = s.t.p("signer.tok");
+    write(&tok, "secret\n");
+    s.t.stub("curl", "#!/usr/bin/env bash\nexit \"${CURL_RC:-0}\"\n");
+    s.t.stub("aws", "#!/usr/bin/env bash\nexit \"${AWS_RC:-0}\"\n");
+
+    let o = s.t.run_env(
+        &format!("{}/scripts/weekly.sh", s.fake),
+        &["--preflight"],
+        &[
+            ("PULSAR_SIGNER_TOKEN_FILE", &tok),
+            ("R2_BUCKET", "bkt"),
+            ("R2_ACCOUNT_ID", "acct"),
+            ("AWS_ACCESS_KEY_ID", "k"),
+            ("AWS_SECRET_ACCESS_KEY", "s"),
+        ],
+        true,
+    );
+    assert_eq!(o.status, 0, "{}", o.stderr);
+    assert!(o.has("signer: answers at https://signer.invalid"), "{}", o.output);
+    assert!(o.has("r2: bucket bkt reachable"), "{}", o.output);
+    assert!(!exists(&s.log));
+
+    let o = s.weekly(
+        &[
+            ("PULSAR_SIGNER_TOKEN_FILE", &tok),
+            ("R2_BUCKET", "bkt"),
+            ("R2_ACCOUNT_ID", "acct"),
+            ("AWS_ACCESS_KEY_ID", "k"),
+            ("AWS_RC", "1"),
+        ],
+        true,
+    );
+    assert_eq!(o.status, 1, "{}", o.stderr);
+    assert!(o.err_has("R2 bucket bkt"), "{}", o.stderr);
+    assert!(!s.calls().contains("build-iso"), "{}", s.calls());
+    assert!(!s.calls().contains("dnf "), "{}", s.calls());
+}
+
+#[test]
+fn weekly_supports_local_cosign_key_and_plain_http_signer() {
+    let Some(s) = setup() else { return };
+    let key = s.t.p("cosign.key");
+    write(&key, "-----BEGIN ENCRYPTED COSIGN PRIVATE KEY-----\n");
+    let o = s.weekly(
+        &[("PULSAR_SIGNER_URL", UNSET), ("PULSAR_SIGNER_TOKEN_FILE", UNSET), ("PULSAR_SIGNER_CA_FILE", UNSET), ("PULSAR_COSIGN_KEY", &key)],
+        true,
+    );
+    assert_eq!(o.status, 0, "{}", o.stderr);
+    let calls = s.calls();
+    assert_eq!(calls.lines().filter(|l| l.contains(&format!("--cosign-key {key}"))).count(), 2, "{calls}");
+    assert!(!calls.contains("--signer-url"), "{calls}");
+
+    // Plain-HTTP local pulsar-signer does not require PULSAR_SIGNER_CA_FILE.
+    write(&s.log, "");
+    let o = s.weekly(&[("PULSAR_SIGNER_URL", "http://127.0.0.1:8099"), ("PULSAR_SIGNER_CA_FILE", UNSET)], true);
+    assert_eq!(o.status, 0, "{}", o.stderr);
+    let calls = s.calls();
+    assert_eq!(calls.lines().filter(|l| l.contains("--signer-url http://127.0.0.1:8099")).count(), 2, "{calls}");
+    assert!(!calls.contains("--signer-ca-file"), "{calls}");
+}

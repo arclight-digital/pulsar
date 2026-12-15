@@ -106,6 +106,7 @@ fn nothing_configured_checks_nothing_and_says_so() {
     assert!(o.has("signer: not configured here"), "{}", o.output);
     assert!(o.has("ghcr.io token: no REGISTRY_AUTH_FILE login here; not checked"), "{}", o.output);
     assert!(o.has("site commit token: not configured here"), "{}", o.output);
+    assert!(o.has("r2: not configured here; not checked"), "{}", o.output);
     assert!(read(&log).is_empty());
 }
 
@@ -227,4 +228,31 @@ fn no_token_ever_rides_in_an_argument() {
     assert!(l.contains("Bearer sekrit-signer"), "{l}");
     assert!(l.contains("token sekrit-git"), "{l}");
     assert!(l.contains("token sekrit-ghcr"), "{l}");
+}
+
+#[test]
+fn r2_preflight_checks_bucket_and_fails_on_bad_credentials() {
+    let Some((mut t, n, _)) = setup() else { return };
+    let aws_log = t.p("aws.log");
+    write(&aws_log, "");
+    t.setenv("AWS_LOG", &aws_log);
+    t.stub(
+        "aws",
+        "#!/usr/bin/env bash\nprintf '%s key=%s\n' \"$*\" \"${AWS_ACCESS_KEY_ID:-}\" >> \"${AWS_LOG}\"\nexit \"${AWS_RC:-0}\"\n",
+    );
+    let r2_env = t.p("r2.env");
+    write(&r2_env, "R2_BUCKET=pulsar-artifacts\nR2_ACCOUNT_ID=acct123\nR2_ACCESS_KEY_ID=r2key\nR2_SECRET_ACCESS_KEY=r2sec\n");
+
+    let o = preflight(&t, &n, &[("R2_CREDENTIALS_FILE", &r2_env)]);
+    assert_eq!(o.status, 0, "{}", o.stderr);
+    assert!(o.has("r2: bucket pulsar-artifacts reachable"), "{}", o.output);
+    let logged = read(&aws_log);
+    assert!(
+        logged.contains("s3api head-bucket --bucket pulsar-artifacts --endpoint-url https://acct123.r2.cloudflarestorage.com key=r2key"),
+        "{logged}"
+    );
+
+    let o = preflight(&t, &n, &[("R2_CREDENTIALS_FILE", &r2_env), ("AWS_RC", "255")]);
+    assert_eq!(o.status, 1, "{}", o.stderr);
+    assert!(o.err_has("R2 bucket pulsar-artifacts at https://acct123.r2.cloudflarestorage.com is not reachable"), "{}", o.stderr);
 }

@@ -32,6 +32,10 @@ Options:
   --signer-url URL    signd, for the release-key signature on the manifest
   --signer-token-file PATH
   --signer-ca-file PATH
+  --cosign-key PATH   sign locally with a copy of the release private key
+                      (or $PULSAR_COSIGN_KEY) instead of halo; logs to Rekor,
+                      verifies against keys/cosign.pub, and updates -latest
+                      when --push is set
   --keyless           sign with cosign keyless (Fulcio via ambient OIDC)
                       instead of the signer (an escape hatch for a run
                       from CI-shaped infrastructure that cannot reach halo).

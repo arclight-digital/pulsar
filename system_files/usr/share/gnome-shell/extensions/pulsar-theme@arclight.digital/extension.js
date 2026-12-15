@@ -117,14 +117,30 @@ export default class PulsarThemeExtension extends Extension {
             this._injections = null;
             this._glass?.destroy();
             this._glass = null;
-            this._lock ??= new LockGlass(this._settings);
+            if (!this._lock) {
+                try {
+                    this._lock = new LockGlass(this._settings);
+                } catch (e) {
+                    console.warn(`pulsar-theme: glass: lock init failed: ${e.message}`);
+                    this._lock = null;
+                }
+            }
         } else if (!this._glass) {
             // the lock screen slides away with its glass on it, and takes
             // the glass with it when it is destroyed
             this._lock?.release();
             this._lock = null;
-            this._injections = new InjectionManager();
-            this._glass = new Glass(this._settings, this._injections);
+            const injections = new InjectionManager();
+            try {
+                this._glass = new Glass(this._settings, injections);
+                this._injections = injections;
+            } catch (e) {
+                // Keep Shell CSS theming alive if a GNOME upgrade breaks glass.js.
+                injections.clear();
+                console.warn(`pulsar-theme: glass: init failed: ${e.message}`);
+                this._glass = null;
+                this._injections = null;
+            }
         }
     }
 

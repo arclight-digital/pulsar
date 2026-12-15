@@ -166,7 +166,7 @@ fn readable(p: &str) -> bool {
 
 pub fn main(args: &[String]) -> R {
     let repo = run::repo()?;
-    let fedora = run::var_or("FEDORA_VERSION", "45");
+    let fedora = crate::default_fedora_version(&repo);
     let mut work = run::var("PULSAR_BUILD_WORK");
     let mut p = Publish {
         repo,

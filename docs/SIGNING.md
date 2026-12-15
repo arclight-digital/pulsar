@@ -128,10 +128,15 @@ builder                                  halo
 
 ## Failure behavior
 
-Fail closed: an unreachable, unauthorized or slow signer fails module signing,
-the RPM, the image and the whole nightly, vanilla image included. Otherwise an
-NVIDIA image with an unloadable module would ship and black-screen its
-machines.
+Fail closed on module signing: an unreachable, unauthorized, or slow signer
+fails module signing, the RPM, and the NVIDIA image, so an NVIDIA image with an
+unloadable module never ships.
+
+- At the start of a nightly, preflight checks `GET /cert` and stops the whole
+  run (vanilla included) in minute 1 if `halo` is unreachable.
+- If `halo` drops mid-build after preflight, `build.sh` holds the NVIDIA image
+  back (exit 4) and vanilla ships alone (in gated mode, `buildd` still needs
+  `halo` afterward to cosign-sign vanilla).
 
 ## Testing without halo
 
@@ -161,6 +166,13 @@ PULSAR_SIGNER_TOKEN_FILE=token.txt \
 PULSAR_SIGNER_SIGN_FILE=/usr/src/kernels/$(uname -r)/scripts/sign-file \
   scripts/pulsar-signer
 ```
+
+`pulsar-signer` defaults to `PULSAR_SIGNER_BIND=127.0.0.1` and refuses
+`0.0.0.0`. When pointing `scripts/build.sh` (`podman build`) at a local
+`pulsar-signer`, bind `PULSAR_SIGNER_BIND` to a non-loopback host IP reachable
+from build containers and pass `http://<host-ip>:8099` as `--signer-url` (plain
+`http://` does not require `--signer-ca-file`). See `docs/OPERATIONS.md` for
+the full workstation release procedure.
 
 Test through the real `brp-kmodsign` (it also exercises the guard and the
 trailer check):

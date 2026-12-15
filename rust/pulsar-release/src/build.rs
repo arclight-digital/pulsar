@@ -196,7 +196,7 @@ fn status_of(step: R) -> i32 {
 
 pub fn main(args: &[String]) -> R {
     let repo = run::repo()?;
-    let fedora = run::var_or("FEDORA_VERSION", "45");
+    let fedora = crate::default_fedora_version(&repo);
     let base_image = run::var_or("BASE_IMAGE", "quay.io/fedora-ostree-desktops/silverblue");
     // The commit this is built from; a dirty tree says so.
     let git = |args: &[&str]| match which::which("git").is_ok() {

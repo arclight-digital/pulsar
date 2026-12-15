@@ -71,5 +71,15 @@ pub fn run() -> StepResult {
     if !repos {
         return Err("fedora-workstation-repositories or its rpmfusion-nonfree-nvidia-driver repo is gone; the nvidia image cannot fetch its driver".into());
     }
-    must("dnf5", &["swap", "-y", "ffmpeg-free", "ffmpeg", "--allowerasing"])
+    for attempt in 1..=3u64 {
+        if status("dnf5", &["swap", "-y", "ffmpeg-free", "ffmpeg", "--allowerasing"])? == 0 {
+            return Ok(());
+        }
+        if attempt == 3 {
+            return Err("dnf5 swap -y ffmpeg-free ffmpeg --allowerasing failed after 3 attempts".into());
+        }
+        eprintln!("attempt {attempt} failed (ffmpeg swap); retrying");
+        std::thread::sleep(std::time::Duration::from_secs(attempt * 15));
+    }
+    Ok(())
 }

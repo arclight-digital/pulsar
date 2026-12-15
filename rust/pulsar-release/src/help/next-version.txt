@@ -48,6 +48,6 @@ The channel must be stated. There is no default, because either default has a
 cost: guessing scheduled hands a debugging build the tags users pull, and
 guessing manual quietly stops the nightly from publishing.
 
-  next-version.sh ghcr.io/arclight-digital/pulsar        -> 44.20260806.3
-  next-version.sh --fedora 45 ghcr.io/...                -> 45.20260806.0
-  next-version.sh --channel manual ghcr.io/...           -> 44.20260806.4
+  next-version.sh ghcr.io/arclight-digital/pulsar        -> 45.20260806.3
+  next-version.sh --fedora 46 ghcr.io/...                -> 46.20260806.0
+  next-version.sh --channel manual ghcr.io/...           -> 45.20260806.4

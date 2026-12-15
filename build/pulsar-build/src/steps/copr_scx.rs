@@ -78,7 +78,14 @@ pub fn run() -> StepResult {
             return Err(format!("{free_kb}KB free on /; a full disk is not a mirror"));
         }
         if n == 3 {
-            return Err("copr kernel-cachyos-addons unreachable after 3 attempts".into());
+            // scx.service is opt-in and off by default; a single-host COPR
+            // outage should not kill the entire nightly image. Key mismatches
+            // (Err(true) above) and full disks stay fail closed.
+            for f in repo_files() {
+                let _ = std::fs::remove_file(&f);
+            }
+            eprintln!("WARNING: copr {COPR} unreachable after 3 attempts; continuing without scx-scheds");
+            return Ok(());
         }
         eprintln!("attempt {n} failed (copr); retrying");
         std::thread::sleep(std::time::Duration::from_secs(n * 15));

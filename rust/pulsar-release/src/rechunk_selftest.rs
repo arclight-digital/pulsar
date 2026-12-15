@@ -125,7 +125,7 @@ fn blob_has_marker(blob: &Path) -> bool {
 
 pub fn main(args: &[String]) -> R {
     let repo = run::repo()?;
-    let fv = run::var_or("FEDORA_VERSION", "45");
+    let fv = crate::default_fedora_version(&repo);
     // registry-shaped on purpose, and never pushed
     let toy = run::var_or("TOY", "ghcr.io/arclight-digital/pulsar-selftest");
     let base_image = format!("quay.io/fedora-ostree-desktops/silverblue:{fv}");

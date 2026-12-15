@@ -87,7 +87,7 @@ for its kernel module, so use your own.
 | `rust/` | Pulsar's own programs: the `pulsar` command, the apps, the services, and the build and release tools |
 | `scripts/` | Entry points for those tools (`build.sh`, `nightly.sh`, `weekly.sh`, `check.sh`) |
 | `assets/` | Source art. The branding in `system_files/` is generated from it. |
-| `docs/` | Reference docs (selected files are published at getpulsar.dev/docs) |
+| `docs/` | Reference docs and runbooks (`OPERATIONS.md`, `UPGRADING.md`, `SIGNING.md`, `theming.md`; selected files publish at getpulsar.dev/docs) |
 
 ## Changing it
 
@@ -111,7 +111,7 @@ changed:
 |---|---|
 | A Rust program | Build it with the command in [`rust/PORTING.md`](rust/PORTING.md), run the binary, then `cargo test -p <name>` in the same container. |
 | A `RUN` step in a Containerfile | `scripts/run-step <Containerfile> <line>` runs that step in the published image. |
-| Units, dracut, greenboot, kernel arguments | `scripts/assemble`, then `scripts/boot-check`, which boots the result in a VM (about 15 minutes). |
+| Units, dracut, greenboot, kernel arguments | `scripts/assemble`, then `scripts/boot-check` (expects a local `../infra` checkout of `arclight-infra`, or `--infra DIR`; boots in a VM in about 15 minutes). |
 | An app's window | Run it under a headless `mutter` with its own `XDG_RUNTIME_DIR`, so it can't touch your session. |
 | The Shell extension | Install it in your own session and look at it. |
 

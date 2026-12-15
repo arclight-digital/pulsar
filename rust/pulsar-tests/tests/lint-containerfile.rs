@@ -152,3 +152,88 @@ fn run_s_own_flags_are_not_shell_mount_before_a_for_loop_is_fine_an_indented_com
     assert_eq!(o.status, 1, "{}", o.output);
     assert!(o.has("RUN body is not valid shell"), "{}", o.output);
 }
+
+#[test]
+fn fedora_version_is_consistent_across_the_repo() {
+    let r = repo();
+    let arg_fedora = |path: &Path| -> String {
+        read(path)
+            .lines()
+            .find_map(|l| l.strip_prefix("ARG FEDORA_VERSION="))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .expect(&format!("ARG FEDORA_VERSION in {}", path.display()))
+            .to_string()
+    };
+    let want = arg_fedora(&r.join("Containerfile"));
+    assert_eq!(arg_fedora(&r.join("Containerfile.nvidia")), want, "Containerfile.nvidia FEDORA_VERSION drifted");
+    assert_eq!(arg_fedora(&r.join("Containerfile.rpi")), want, "Containerfile.rpi FEDORA_VERSION drifted");
+
+    let tc = read(&r.join("rust/toolchain/Containerfile"));
+    let tc_want = format!("FROM quay.io/fedora/fedora:{want}@sha256:");
+    assert!(tc.lines().any(|l| l.starts_with(&tc_want)), "rust/toolchain/Containerfile must pin Fedora {want}");
+
+    let distrobox = read(&r.join("system_files/usr/share/pulsar/distrobox.ini"));
+    let db_want = format!("image=registry.fedoraproject.org/fedora-toolbox:{want}");
+    assert!(distrobox.lines().any(|l| l.trim() == db_want), "distrobox.ini must reference fedora-toolbox:{want}");
+
+    let os_rel = read(&r.join("system_files/usr/lib/os-release"));
+    assert!(os_rel.lines().any(|l| l == format!("VERSION_ID={want}")), "system_files/usr/lib/os-release VERSION_ID must match {want}");
+}
+
+#[test]
+fn toolchain_containerfile_matches_workspace_cargo_dependencies() {
+    use std::collections::BTreeSet;
+    let r = repo();
+    let tc = read(&r.join("rust/toolchain/Containerfile"));
+    let crate_re = regex::Regex::new(r"crate\(([A-Za-z0-9_-]+)/([^)]+)\)").unwrap();
+    let mut tc_crates: BTreeSet<String> = BTreeSet::new();
+    for cap in crate_re.captures_iter(&tc) {
+        tc_crates.insert(cap[1].to_string());
+    }
+    assert!(!tc_crates.is_empty(), "parsed zero crate(...) entries from rust/toolchain/Containerfile");
+
+    let lock = read(&r.join("rust/Cargo.lock"));
+    let lock_re = regex::Regex::new(r#"(?m)^name = "([^"]+)""#).unwrap();
+    let locked: BTreeSet<String> = lock_re.captures_iter(&lock).map(|c| c[1].to_string()).collect();
+
+    let dead: Vec<&String> = tc_crates.iter().filter(|c| !locked.contains(*c)).collect();
+    assert!(dead.is_empty(), "rust/toolchain/Containerfile lists crates absent from rust/Cargo.lock: {dead:?}");
+
+    // Collect every non-path direct dependency across rust/*/Cargo.toml.
+    let pkg_re = regex::Regex::new(r#"package\s*=\s*"([^"]+)""#).unwrap();
+    let mut direct: BTreeSet<String> = BTreeSet::new();
+    for entry in std::fs::read_dir(r.join("rust")).unwrap() {
+        let p = entry.unwrap().path().join("Cargo.toml");
+        if !p.is_file() {
+            continue;
+        }
+        let mut in_deps = false;
+        for raw in read(&p).lines() {
+            let line = raw.split('#').next().unwrap_or("").trim();
+            if line.is_empty() {
+                continue;
+            }
+            if line.starts_with('[') && line.ends_with(']') {
+                in_deps = matches!(line, "[dependencies]" | "[dev-dependencies]" | "[build-dependencies]");
+                continue;
+            }
+            if !in_deps {
+                continue;
+            }
+            let Some((k, v)) = line.split_once('=') else { continue };
+            let k = k.trim();
+            let v = v.trim();
+            if k.is_empty() || v.contains("path =") || v.contains("path=") {
+                continue;
+            }
+            let pkg = pkg_re.captures(v).map(|c| c[1].to_string()).unwrap_or_else(|| k.to_string());
+            direct.insert(pkg);
+        }
+    }
+    let missing: Vec<&String> = direct.iter().filter(|c| !tc_crates.contains(*c)).collect();
+    assert!(
+        missing.is_empty(),
+        "direct workspace dependencies missing from rust/toolchain/Containerfile: {missing:?}"
+    );
+}

@@ -80,7 +80,7 @@ attached:
 ```bash
 # Install the helper in a toolbox if needed, or run on Fedora
 sudo arm-image-installer \
-  --image=Fedora-IoT-raw-42-*.aarch64.raw.xz \
+  --image=Fedora-IoT-raw-45-*.aarch64.raw.xz \
   --target=rpi4 \
   --media=/dev/sdX \
   --resizefs \

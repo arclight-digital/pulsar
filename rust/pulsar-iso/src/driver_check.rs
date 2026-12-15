@@ -34,8 +34,18 @@ fn run(r: &Runner, stage: &mut Option<tempfile::TempDir>) -> Res<()> {
     let could_not_tell = |why: String| r.fail(2, format_args!("could not tell: {why}"));
     let repo = run::checkout().map_err(|e| could_not_tell(format!("cannot find the checkout: {e}")))?;
     let env = |name: &str, default: &str| std::env::var(name).ok().filter(|v| !v.is_empty()).unwrap_or_else(|| default.into());
-    // Kept in step with the build and the nightly, which name the same base.
-    let mut base = format!("{}:{}", env("BASE_IMAGE", "quay.io/fedora-ostree-desktops/silverblue"), env("FEDORA_VERSION", "45"));
+    // Kept in step with Containerfile's ARG FEDORA_VERSION (unless overridden).
+    let default_fv = std::fs::read_to_string(repo.join("Containerfile"))
+        .ok()
+        .and_then(|t| {
+            t.lines()
+                .find_map(|l| l.strip_prefix("ARG FEDORA_VERSION="))
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| "45".into());
+    let mut base = format!("{}:{}", env("BASE_IMAGE", "quay.io/fedora-ostree-desktops/silverblue"), env("FEDORA_VERSION", &default_fv));
 
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
