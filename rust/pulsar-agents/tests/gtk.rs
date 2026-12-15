@@ -732,6 +732,87 @@ fn sidebar_v2_shows_agent_tags_context_pct_project_counts_and_filters_sessions(e
     a.window.destroy();
 }
 
+fn sidebar_scroll_shadows_only_appear_when_overflowing_in_that_direction(e: &Env) {
+    // Walk the ScrolledWindow's GSK render tree and report whether an undershoot
+    // linear-gradient shadow is drawn at the top edge and/or the bottom edge.
+    fn collect_gradients(node: &gtk::gsk::RenderNode, dy: f32, out: &mut Vec<(f32, f32)>) {
+        if let Some(g) = node.downcast_ref::<gtk::gsk::LinearGradientNode>() {
+            let b = g.bounds();
+            out.push((b.y() + dy, b.y() + b.height() + dy));
+        } else if let Some(c) = node.downcast_ref::<gtk::gsk::ContainerNode>() {
+            for i in 0..c.n_children() {
+                collect_gradients(&c.child(i), dy, out);
+            }
+        } else if let Some(t) = node.downcast_ref::<gtk::gsk::TransformNode>() {
+            let p = t.transform().transform_point(&gtk::graphene::Point::new(0.0, 0.0));
+            collect_gradients(&t.child(), dy + p.y(), out);
+        } else if let Some(c) = node.downcast_ref::<gtk::gsk::ClipNode>() {
+            collect_gradients(&c.child(), dy, out);
+        } else if let Some(c) = node.downcast_ref::<gtk::gsk::RoundedClipNode>() {
+            collect_gradients(&c.child(), dy, out);
+        } else if let Some(o) = node.downcast_ref::<gtk::gsk::OpacityNode>() {
+            collect_gradients(&o.child(), dy, out);
+        }
+    }
+
+    let shadows = |sw: &gtk::ScrolledWindow| -> (bool, bool) {
+        let w = sw.width() as f64;
+        let h = sw.height() as f64;
+        let snap = gtk::Snapshot::new();
+        gtk::WidgetPaintable::new(Some(sw)).snapshot(&snap, w, h);
+        let mut grads = Vec::new();
+        if let Some(node) = snap.to_node() {
+            collect_gradients(&node, 0.0, &mut grads);
+        }
+        let h32 = h as f32;
+        let top = grads.iter().any(|&(y0, y1)| y0 <= 2.0 && y1 < h32 * 0.5);
+        let bottom = grads.iter().any(|&(y0, y1)| y1 >= h32 - 2.0 && y0 > h32 * 0.5);
+        (top, bottom)
+    };
+
+    // Short list: fits inside the sidebar, so neither top nor bottom shadow shows.
+    e.sessions(
+        r#"[{"name": "s1", "agent": "claude", "state": "running", "project": "/p", "started": 100}, {"name": "s2", "agent": "claude", "state": "running", "project": "/p", "started": 99}]"#,
+    );
+    let a = e.window();
+    a.window.set_default_size(1200, 720);
+    assert!(until(|| a.sessions.borrow().contains("s2")), "never listed");
+    let sw = a.list.ancestor(gtk::ScrolledWindow::static_type()).and_downcast::<gtk::ScrolledWindow>().expect("sidebar ScrolledWindow");
+    assert!(sw.has_css_class("sessions-scroll"));
+    assert!(sw.has_css_class("undershoot-top"));
+    assert!(sw.has_css_class("undershoot-bottom"));
+    assert!(until(|| sw.height() > 0), "sidebar ScrolledWindow never allocated");
+    pump();
+    assert_eq!(shadows(&sw), (false, false), "shadows shown with no overflow");
+    a.window.destroy();
+
+    // Long list: overflows vertically; shadows track scroll direction cleanly.
+    let items: Vec<String> = (1..=28)
+        .map(|i| format!(r#"{{"name": "s{i}", "agent": "claude", "state": "running", "project": "/p", "started": {}}}"#, 200 - i))
+        .collect();
+    e.sessions(&format!("[{}]", items.join(",")));
+    let a = e.window();
+    a.window.set_default_size(1200, 520);
+    assert!(until(|| a.sessions.borrow().contains("s28")), "long list never listed");
+    let sw = a.list.ancestor(gtk::ScrolledWindow::static_type()).and_downcast::<gtk::ScrolledWindow>().expect("sidebar ScrolledWindow");
+    let vadj = sw.vadjustment();
+    assert!(until(|| sw.height() > 0 && vadj.upper() > vadj.page_size() + 40.0), "long list never overflowed");
+
+    // At top: only bottom shadow shows.
+    vadj.set_value(0.0);
+    assert!(until(|| shadows(&sw) == (false, true)), "at top: {:?}", shadows(&sw));
+
+    // Mid-scroll: both top and bottom shadows show.
+    vadj.set_value((vadj.upper() - vadj.page_size()) / 2.0);
+    assert!(until(|| shadows(&sw) == (true, true)), "mid-scroll: {:?}", shadows(&sw));
+
+    // At bottom: only top shadow shows.
+    vadj.set_value(vadj.upper() - vadj.page_size());
+    assert!(until(|| shadows(&sw) == (true, false)), "at bottom: {:?}", shadows(&sw));
+
+    a.window.destroy();
+}
+
 fn main() {
     if std::env::var_os("WAYLAND_DISPLAY").is_none() && std::env::var_os("DISPLAY").is_none() {
         println!("skip: no display");
@@ -757,7 +838,13 @@ fn main() {
         return;
     }
     let css = gtk::CssProvider::new();
+    let css_errors = Rc::new(RefCell::new(Vec::<String>::new()));
+    let ce = css_errors.clone();
+    css.connect_parsing_error(move |_, sec, err| {
+        ce.borrow_mut().push(format!("{sec:?}: {err}"));
+    });
     css.load_from_string(pulsar_agents::logic::CSS);
+    assert!(css_errors.borrow().is_empty(), "CSS parse errors: {:?}", css_errors.borrow());
     gtk::style_context_add_provider_for_display(&gdk::Display::default().unwrap(), &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
     let app = adw::Application::builder().application_id("digital.arclight.Pulsar.AgentsTest").flags(gtk::gio::ApplicationFlags::NON_UNIQUE).build();
     app.register(None::<&gtk::gio::Cancellable>).expect("register");
@@ -766,6 +853,7 @@ fn main() {
         ("Preferences: phones are listed, and Pair a Phone shows the code until the phone uses it ...", preferences_phones_are_listed_and_pair_a_phone_shows_the_code_until_the_phone_uses_it_closing_first_cancels_it),
         ("the narrowed list is 70 wide ...", the_narrowed_list_is_70_wide_a_banner_that_isnt_shown_takes_no_room_in_it),
         ("sidebar v2 shows agent tags, context %, counts, and filters ...", sidebar_v2_shows_agent_tags_context_pct_project_counts_and_filters_sessions),
+        ("sidebar scroll shadows only appear when overflowing in that direction ...", sidebar_scroll_shadows_only_appear_when_overflowing_in_that_direction),
         ("commenting on a diff line ...", commenting_on_a_diff_line_the_footer_names_the_cursors_line_a_right_click_or_enter_on_a_changed_line_opens_the_comment_for_it_never_on_a_header),
         ("the Changes rail shows only the newest answer ...", the_changes_rail_shows_only_the_newest_answer_an_earlier_scopes_file_list_or_an_earlier_files_diff_that_answers_late_is_dropped),
         ("the app: a renamed session's icon ...", the_app_a_renamed_sessions_icon_comes_from_its_icon_seed_else_its_name),

@@ -155,6 +155,24 @@ pub const CSS: &str = r#"
     { background-color: @accent_color; box-shadow: 0 0 7px alpha(@accent_color, .65); }
 
 .pulsar-agents .side-foot { box-shadow: inset 0 1px 0 alpha(currentColor, .08); padding: 2px 4px; }
+.pulsar-agents scrolledwindow.sessions-scroll > undershoot.top {
+    box-shadow: inset 0 1px 0 rgba(0, 0, 12, .12);
+    background: linear-gradient(to bottom, rgba(0, 0, 12, .16) 0px, rgba(0, 0, 12, .06) 8px, transparent 20px);
+}
+.pulsar-agents scrolledwindow.sessions-scroll > undershoot.bottom {
+    box-shadow: inset 0 -1px 0 rgba(0, 0, 12, .10);
+    background: linear-gradient(to top, rgba(0, 0, 12, .16) 0px, rgba(0, 0, 12, .06) 8px, transparent 20px);
+}
+@media (prefers-color-scheme: dark) {
+    .pulsar-agents scrolledwindow.sessions-scroll > undershoot.top {
+        box-shadow: inset 0 1px 0 alpha(currentColor, .10);
+        background: linear-gradient(to bottom, rgba(0, 0, 0, .54) 0px, rgba(0, 0, 0, .24) 9px, transparent 24px);
+    }
+    .pulsar-agents scrolledwindow.sessions-scroll > undershoot.bottom {
+        box-shadow: none;
+        background: linear-gradient(to top, rgba(0, 0, 0, .54) 0px, rgba(0, 0, 0, .24) 9px, transparent 24px);
+    }
+}
 .pulsar-agents .footer-button { font-size: .84em; font-weight: 500; color: alpha(currentColor, .58); border-radius: 8px; }
 .pulsar-agents .footer-button:hover { color: currentColor; background-color: alpha(currentColor, .06); }
 .pulsar-agents .disk-button { font-size: .84em; font-weight: 500; color: alpha(currentColor, .58); border-radius: 8px; }

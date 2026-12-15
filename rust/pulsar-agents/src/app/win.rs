@@ -249,9 +249,14 @@ impl Agents {
         filter_bar.append(&filter_waiting);
         let list = gtk::ListBox::builder().css_classes(["navigation-sidebar", "sessions"]).build();
         let empty = gtk::Label::builder().label("No sessions").valign(gtk::Align::Start).margin_top(24).css_classes(["dim-label"]).build();
+        let list_scroll = gtk::ScrolledWindow::builder()
+            .child(&list)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .css_classes(["sessions-scroll", "undershoot-top", "undershoot-bottom"])
+            .build();
         let side_stack = gtk::Stack::new();
         side_stack.add_named(&empty, Some("empty"));
-        side_stack.add_named(&gtk::ScrolledWindow::builder().child(&list).hscrollbar_policy(gtk::PolicyType::Never).build(), Some("list"));
+        side_stack.add_named(&list_scroll, Some("list"));
         let archived_button = gtk::Button::builder()
             .css_classes(["flat", "footer-button"])
             .margin_start(4)
