@@ -1271,28 +1271,78 @@ pub fn high_contrast_block(glass: bool, glow: bool) -> String {
          \x20 :focus:focus-visible {{ outline-color: color-mix(in srgb, var(--accent-color) 80%, transparent); }}\n\
          \x20 spinbutton:focus-within, entry:focus-within {{ outline-color: color-mix(in srgb, var(--accent-color) 80%, transparent); }}\n\
          \x20 button.destructive-action:focus:focus-visible {{ outline-color: color-mix(in srgb, var(--destructive-color) 80%, transparent); }}\n\
+         \x20 checkbutton > check:not(:checked):not(:indeterminate),\n\
+         \x20 checkbutton > radio:not(:checked):not(:indeterminate),\n\
+         \x20 radiobutton > radio:not(:checked):not(:indeterminate) {{\n\
+         \x20   box-shadow: inset 0 0 0 2px color-mix(in srgb, currentColor var(--border-opacity), transparent);\n\
+         \x20 }}\n\
+         \x20 checkbutton > check:not(:checked):not(:indeterminate):hover,\n\
+         \x20 checkbutton > radio:not(:checked):not(:indeterminate):hover,\n\
+         \x20 radiobutton > radio:not(:checked):not(:indeterminate):hover {{\n\
+         \x20   box-shadow: inset 0 0 0 2px color-mix(in srgb, currentColor 60%, transparent);\n\
+         \x20 }}\n\
          \x20 button.text-button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),\n\
          \x20 button.image-text-button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),\n\
+         \x20 button.image-button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),\n\
+         \x20 button.circular:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),\n\
          \x20 button.raised:not(.suggested-action):not(.destructive-action):not(.osd):not(.card),\n\
          \x20 button.pill:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd),\n\
-         \x20 dropdown > button:not(.flat),\n\
+         \x20 dropdown:not(.flat) > button:not(.flat),\n\
+         \x20 menubutton:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd) > button:not(.flat),\n\
+         \x20 splitbutton:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd),\n\
+         \x20 toggle-group:not(.flat):not(.osd),\n\
+         \x20 button.text-button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link):hover,\n\
+         \x20 button.image-text-button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link):hover,\n\
+         \x20 button.image-button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link):hover,\n\
+         \x20 button.circular:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link):hover,\n\
+         \x20 button.raised:not(.suggested-action):not(.destructive-action):not(.osd):not(.card):hover,\n\
+         \x20 button.pill:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):hover,\n\
+         \x20 dropdown:not(.flat) > button:not(.flat):hover,\n\
+         \x20 menubutton:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd) > button:not(.flat):hover,\n\
+         \x20 splitbutton:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):hover,\n\
+         \x20 toggle-group:not(.flat):not(.osd):hover,\n\
          \x20 button.destructive-action:not(.flat),\n\
          \x20 button.destructive-action:not(.flat):hover,\n\
-         \x20 entry:not(.flat), spinbutton:not(.flat), scale > trough, progressbar > trough {{\n\
+         \x20 splitbutton.destructive-action:not(.flat),\n\
+         \x20 splitbutton.destructive-action:not(.flat):hover,\n\
+         \x20 entry:not(.flat), entry:not(.flat):hover, spinbutton:not(.flat), spinbutton:not(.flat):hover,\n\
+         \x20 scale > trough, progressbar > trough, levelbar > trough > block.empty {{\n\
          \x20   box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor var(--border-opacity), transparent);\n\
          \x20 }}\n\
          \x20 switch:not(:checked), switch:not(:checked):hover {{ box-shadow: none; }}\n\
-         \x20 headerbar button.text-button:not(.raised):not(.suggested-action):not(.destructive-action):hover,\n\
-         \x20 headerbar button.image-text-button:not(.raised):not(.suggested-action):not(.destructive-action):hover,\n\
-         \x20 headerbar dropdown > button:not(.raised):hover,\n\
-         \x20 actionbar button.text-button:not(.raised):not(.suggested-action):not(.destructive-action):hover,\n\
-         \x20 actionbar button.image-text-button:not(.raised):not(.suggested-action):not(.destructive-action):hover,\n\
-         \x20 searchbar button.text-button:not(.raised):not(.suggested-action):not(.destructive-action):hover,\n\
-         \x20 searchbar button.image-text-button:not(.raised):not(.suggested-action):not(.destructive-action):hover,\n\
-         \x20 .toolbar button.text-button:not(.raised):not(.suggested-action):not(.destructive-action):hover,\n\
-         \x20 .toolbar button.image-text-button:not(.raised):not(.suggested-action):not(.destructive-action):hover,\n\
-         \x20 popover button.text-button:not(.raised):not(.suggested-action):not(.destructive-action):hover,\n\
-         \x20 popover button.image-text-button:not(.raised):not(.suggested-action):not(.destructive-action):hover {{\n\
+         \x20 headerbar button.text-button:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link):hover,\n\
+         \x20 headerbar button.image-text-button:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link):hover,\n\
+         \x20 headerbar button.image-button:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link):hover,\n\
+         \x20 headerbar button.circular:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link):hover,\n\
+         \x20 headerbar dropdown:not(.flat):not(.raised) > button:not(.flat):hover,\n\
+         \x20 headerbar menubutton:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd) > button:not(.flat):hover,\n\
+         \x20 headerbar splitbutton:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):hover,\n\
+         \x20 actionbar button.text-button:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link):hover,\n\
+         \x20 actionbar button.image-text-button:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link):hover,\n\
+         \x20 actionbar button.image-button:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link):hover,\n\
+         \x20 actionbar button.circular:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link):hover,\n\
+         \x20 actionbar dropdown:not(.flat):not(.raised) > button:not(.flat):hover,\n\
+         \x20 actionbar menubutton:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd) > button:not(.flat):hover,\n\
+         \x20 actionbar splitbutton:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):hover,\n\
+         \x20 searchbar button.text-button:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link):hover,\n\
+         \x20 searchbar button.image-text-button:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link):hover,\n\
+         \x20 searchbar button.image-button:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link):hover,\n\
+         \x20 searchbar button.circular:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link):hover,\n\
+         \x20 searchbar dropdown:not(.flat):not(.raised) > button:not(.flat):hover,\n\
+         \x20 searchbar menubutton:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd) > button:not(.flat):hover,\n\
+         \x20 searchbar splitbutton:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):hover,\n\
+         \x20 .toolbar button.text-button:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link):hover,\n\
+         \x20 .toolbar button.image-text-button:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link):hover,\n\
+         \x20 .toolbar button.image-button:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link):hover,\n\
+         \x20 .toolbar button.circular:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link):hover,\n\
+         \x20 .toolbar dropdown:not(.flat):not(.raised) > button:not(.flat):hover,\n\
+         \x20 .toolbar menubutton:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd) > button:not(.flat):hover,\n\
+         \x20 .toolbar splitbutton:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):hover,\n\
+         \x20 popover button.text-button:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link):hover,\n\
+         \x20 popover button.image-text-button:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link):hover,\n\
+         \x20 popover button.image-button:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link):hover,\n\
+         \x20 popover button.circular:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link):hover,\n\
+         \x20 popover menubutton:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd) > button:not(.flat):hover {{\n\
          \x20   box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor var(--border-opacity), transparent);\n\
          \x20 }}\n\
          {extra}\

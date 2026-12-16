@@ -38,5 +38,115 @@
 switch:checked > slider,
 switch:checked:hover > slider,
 switch:checked:active > slider { background-color: {{accent_fg}}; }
+/* Solid contrast-verified keyboard focus rings matching GTK 4. */
+*:focus { outline-color: {{focus_ring}}; }
+entry:focus,
+spinbutton:focus:not(.vertical) {
+  border-color: {{focus_ring}};
+  box-shadow: inset 0 0 0 1px {{focus_ring}};
+}
+/* Unchecked checkboxes and radios: lift adw-gtk3's 15% border so they stay
+   clearly readable over translucent glass and light cards. */
+checkbutton check:not(:checked):not(:indeterminate),
+radiobutton radio:not(:checked):not(:indeterminate),
+treeview.view check:not(:checked):not(:indeterminate),
+treeview.view radio:not(:checked):not(:indeterminate) {
+  border-color: rgba({{foreground_rgb}}, 0.34);
+}
+checkbutton check:not(:checked):not(:indeterminate):hover,
+radiobutton radio:not(:checked):not(:indeterminate):hover,
+treeview.view check:not(:checked):not(:indeterminate):hover,
+treeview.view radio:not(:checked):not(:indeterminate):hover {
+  border-color: rgba({{foreground_rgb}}, 0.48);
+}
+/* Tactile 1px hairlines on raised controls, inputs, switches, and troughs so
+   GTK 3 apps match GTK 4 over frosted glass. adw-gtk3 already allocates 1px
+   transparent borders on buttons, entries, and spinbuttons, so coloring them
+   keeps layout identical and preserves .linked single-pixel inner seams. */
+button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.link):not(.titlebutton):not(.sidebar-button),
+entry:not(.flat),
+spinbutton:not(.vertical):not(.flat),
+.linked > button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):first-child,
+.linked > button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):last-child,
+.linked > entry:not(.flat):first-child,
+.linked > entry:not(.flat):last-child,
+.linked:not(.vertical) > combobox > box > button.combo,
+combobox.linked button,
+levelbar block.empty {
+  border-color: {{control_edge}};
+}
+button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.link):not(.titlebutton):not(.sidebar-button):hover,
+entry:not(.flat):hover,
+spinbutton:not(.vertical):not(.flat):hover,
+.linked > button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):hover,
+.linked:not(.vertical) > combobox > box > button.combo:hover,
+combobox.linked button:hover {
+  border-color: {{control_edge_hover}};
+}
+button.destructive-action:not(.flat) {
+  border-color: alpha(@destructive_color, 0.28);
+}
+button.destructive-action:not(.flat):hover {
+  border-color: alpha(@destructive_color, 0.44);
+}
+/* Keep flat headerbar/toolbar/popover chrome and notebook arrows borderless.
+   Match the generic button selector's specificity so flat headerbar buttons
+   (like menu buttons) never pick up raised hairlines. */
+headerbar button:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.link):not(.titlebutton):not(.sidebar-button),
+.titlebar button:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.link):not(.titlebutton):not(.sidebar-button),
+headerbar button.titlebutton,
+.titlebar button.titlebutton,
+actionbar button.flat,
+toolbar button.flat,
+popover button.flat,
+notebook > header > tabs > arrow {
+  border-color: transparent;
+}
+treeview.view header button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.link):not(.titlebutton):not(.sidebar-button) {
+  border-top-color: transparent;
+  border-left-color: transparent;
+  border-right-color: transparent;
+}
+/* Keep headerbar stack-switchers bordered as segmented pills. */
+headerbar stackswitcher.linked > button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.link):not(.titlebutton):not(.sidebar-button),
+headerbar > .stack-switcher.linked > button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.link):not(.titlebutton):not(.sidebar-button),
+.titlebar stackswitcher.linked > button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.link):not(.titlebutton):not(.sidebar-button),
+.titlebar > .stack-switcher.linked > button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.link):not(.titlebutton):not(.sidebar-button) {
+  border-color: {{control_edge}};
+}
+headerbar stackswitcher.linked > button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.link):not(.titlebutton):not(.sidebar-button):hover,
+headerbar > .stack-switcher.linked > button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.link):not(.titlebutton):not(.sidebar-button):hover,
+.titlebar stackswitcher.linked > button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.link):not(.titlebutton):not(.sidebar-button):hover,
+.titlebar > .stack-switcher.linked > button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.link):not(.titlebutton):not(.sidebar-button):hover {
+  border-color: {{control_edge_hover}};
+}
+/* Spinbutton inner - / + steppers paint only their internal divider. */
+spinbutton:not(.vertical) button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.link):not(.titlebutton):not(.sidebar-button) {
+  border-top-color: transparent;
+  border-bottom-color: transparent;
+  border-right-color: transparent;
+  border-left-color: {{control_edge}};
+}
+spinbutton:not(.vertical) button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.link):not(.titlebutton):not(.sidebar-button):dir(rtl) {
+  border-left-color: transparent;
+  border-right-color: {{control_edge}};
+}
+switch:not(:checked),
+scale trough,
+progressbar trough {
+  box-shadow: inset 0 0 0 1px {{control_edge}};
+}
+switch:not(:checked):hover {
+  box-shadow: inset 0 0 0 1px {{control_edge_hover}};
+}
+/* Glass-over-glass rims on floating GTK 3 popovers and menus. */
+popover.background {
+  box-shadow: inset 0 0 0 1px {{sheet_edge}}, 0 1px 5px 1px rgba(0, 0, 0, 0.09), 0 2px 8px 3px rgba(0, 0, 0, 0.05);
+}
+menu,
+.menu,
+.context-menu {
+  border-color: {{sheet_edge}};
+}
 {{glow3}}
 {{glass3}}

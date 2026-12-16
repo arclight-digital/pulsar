@@ -1376,3 +1376,78 @@ fn phase2_control_hairlines_glass_sheet_rims_and_overlay_solid_resets_are_emitte
     assert!(dark_shell.contains("-barlevel-background-color: rgba(233, 237, 247, 0.18);"));
     assert!(dark_shell.contains("background-color: rgba(233, 237, 247, 0.045); box-shadow: inset 0 0 0 1px rgba(233, 237, 247, 0.14);"));
 }
+
+#[test]
+fn gtk3_remaining_gtk4_and_shell_secondary_surface_borders_are_emitted() {
+    let e = Env::new("borders-audit");
+    e.glass_on();
+    e.setkey("/org/gnome/desktop/interface/color-scheme", "'prefer-dark'");
+    e.ok(&["set", "pulsar", "--no-restart"]);
+
+    // GTK 3 parity: focus rings, unchecked check/radio lift, control hairlines, flat headerbar
+    // reset, stack-switcher hairlines, spinbutton internal divider, troughs, and popover/menu rims.
+    let css3 = e.read(&e.gtk3());
+    for needle in [
+        "*:focus { outline-color: #3ecbff; }",
+        "entry:focus,\nspinbutton:focus:not(.vertical) {",
+        "checkbutton check:not(:checked):not(:indeterminate),\nradiobutton radio:not(:checked):not(:indeterminate),\ntreeview.view check:not(:checked):not(:indeterminate),\ntreeview.view radio:not(:checked):not(:indeterminate) {\n  border-color: rgba(233, 237, 247, 0.34);",
+        "button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.link):not(.titlebutton):not(.sidebar-button),",
+        "levelbar block.empty {\n  border-color: rgba(233, 237, 247, 0.15);",
+        "button.destructive-action:not(.flat) {\n  border-color: alpha(@destructive_color, 0.28);",
+        "headerbar button:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.link):not(.titlebutton):not(.sidebar-button),",
+        "headerbar stackswitcher.linked > button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.link):not(.titlebutton):not(.sidebar-button),",
+        "spinbutton:not(.vertical) button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.link):not(.titlebutton):not(.sidebar-button) {",
+        "switch:not(:checked),\nscale trough,\nprogressbar trough {\n  box-shadow: inset 0 0 0 1px rgba(233, 237, 247, 0.15);",
+        "popover.background {\n  box-shadow: inset 0 0 0 1px rgba(233, 237, 247, 0.14)",
+        "menu,\n.menu,\n.context-menu {\n  border-color: rgba(233, 237, 247, 0.14);",
+    ] {
+        assert!(css3.contains(needle), "missing in gtk3.css: {needle}");
+    }
+
+    // Remaining GTK 4 controls + full-specificity flat-chrome/composite resets + HC resets.
+    let css4 = e.read(&e.gtk4());
+    for needle in [
+        "checkbutton > check:not(:checked):not(:indeterminate),\ncheckbutton > radio:not(:checked):not(:indeterminate),\nradiobutton > radio:not(:checked):not(:indeterminate) {\n  box-shadow: inset 0 0 0 2px rgba(233, 237, 247, 0.34);",
+        "button.image-button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),",
+        "button.circular:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),",
+        "menubutton:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd) > button:not(.flat),",
+        "splitbutton:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd),",
+        "toggle-group:not(.flat):not(.osd),",
+        "levelbar > trough > block.empty {",
+        "splitbutton.destructive-action:not(.flat) {",
+        "menubutton.flat > button.text-button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),",
+        "splitbutton > menubutton:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd) > button:not(.flat),",
+        "spinbutton > button.image-button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),",
+        "windowcontrols button.circular:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),",
+    ] {
+        assert!(css4.contains(needle), "missing in gtk4.css: {needle}");
+    }
+    let hc = css4.split("@media (prefers-contrast: more) {").nth(1).expect("missing HC block");
+    for needle in [
+        "checkbutton > radio:not(:checked):not(:indeterminate),",
+        "button.image-button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link):hover,",
+        "splitbutton:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):hover,",
+        "toggle-group:not(.flat):not(.osd):hover,",
+        "levelbar > trough > block.empty {",
+        "headerbar splitbutton:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):hover,",
+    ] {
+        assert!(hc.contains(needle), "missing in HC block: {needle}");
+    }
+
+    // GNOME Shell secondary surfaces: checked screenshot pills, lock screen glass controls, overview search card.
+    let dark_shell = e.read(&e.state.join("shell/gnome-shell-dark.css"));
+    for needle in [
+        ".screenshot-ui-type-button:checked, .screenshot-ui-show-pointer-button:checked {\n  box-shadow: inset 0 0 0 1px rgba(233, 237, 247, 0.15); }",
+        "background-color: rgba(0, 0, 0, 0.2); border: 1px solid rgba(233, 237, 247, 0.14); }",
+        ".pulsar-lock-glass .login-dialog-prompt-entry {\n  background-color: rgba(0, 0, 0, 0.2); color: #e9edf7; border: 1px solid rgba(233, 237, 247, 0.15); }",
+        ".pulsar-lock-glass .button, .pulsar-lock-glass .login-dialog-button {\n  background-color: rgba(0, 0, 0, 0.2); color: #e9edf7; border: 1px solid rgba(233, 237, 247, 0.15); }",
+    ] {
+        assert!(dark_shell.contains(needle), "missing in gnome-shell-dark.css: {needle}");
+    }
+    assert!(after(
+        &dark_shell,
+        r"^\.pulsar-glass \.search-section-content \{ background-color: rgba\(26, 30, 56, [0-9.]+\);$",
+        1,
+        r"^  box-shadow: inset 0 0 0 1px rgba\(233, 237, 247, 0\.14\); \}$"
+    ));
+}

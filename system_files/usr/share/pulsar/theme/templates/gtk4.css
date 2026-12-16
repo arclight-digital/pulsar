@@ -87,52 +87,129 @@ button.destructive-action:focus:focus-visible {
   outline-color: var(--destructive-color);
   outline-offset: 2px;
 }
+/* Unchecked checkboxes and radios: lift libadwaita's ~15% border so they stay
+   clearly readable over translucent glass and light cards. GTK 4 grouped radio
+   buttons use checkbutton > radio. */
+checkbutton > check:not(:checked):not(:indeterminate),
+checkbutton > radio:not(:checked):not(:indeterminate),
+radiobutton > radio:not(:checked):not(:indeterminate) {
+  box-shadow: inset 0 0 0 2px rgba({{foreground_rgb}}, 0.34);
+}
+checkbutton > check:not(:checked):not(:indeterminate):hover,
+checkbutton > radio:not(:checked):not(:indeterminate):hover,
+radiobutton > radio:not(:checked):not(:indeterminate):hover {
+  box-shadow: inset 0 0 0 2px rgba({{foreground_rgb}}, 0.48);
+}
 /* Tactile hairlines on raised controls, inputs, switches, and troughs so
    interactive boundaries stay sharp over translucent glass and light cards. */
 button.text-button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),
 button.image-text-button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),
+button.image-button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),
+button.circular:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),
 button.raised:not(.suggested-action):not(.destructive-action):not(.osd):not(.card),
 button.pill:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd),
-dropdown > button:not(.flat),
+dropdown:not(.flat) > button:not(.flat),
+menubutton:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd) > button:not(.flat),
+splitbutton:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd),
+toggle-group:not(.flat):not(.osd),
 entry:not(.flat),
 spinbutton:not(.flat),
 switch:not(:checked),
 scale > trough,
-progressbar > trough {
+progressbar > trough,
+levelbar > trough > block.empty {
   box-shadow: inset 0 0 0 1px {{control_edge}};
 }
 button.text-button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link):hover,
 button.image-text-button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link):hover,
+button.image-button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link):hover,
+button.circular:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link):hover,
 button.raised:not(.suggested-action):not(.destructive-action):not(.osd):not(.card):hover,
 button.pill:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):hover,
-dropdown > button:not(.flat):hover,
+dropdown:not(.flat) > button:not(.flat):hover,
+menubutton:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd) > button:not(.flat):hover,
+splitbutton:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):hover,
+toggle-group:not(.flat):not(.osd):hover,
 entry:not(.flat):hover,
 spinbutton:not(.flat):hover,
 switch:not(:checked):hover {
   box-shadow: inset 0 0 0 1px {{control_edge_hover}};
 }
-button.destructive-action:not(.flat) {
+button.destructive-action:not(.flat),
+splitbutton.destructive-action:not(.flat) {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--destructive-color) 28%, transparent);
 }
-button.destructive-action:not(.flat):hover {
+button.destructive-action:not(.flat):hover,
+splitbutton.destructive-action:not(.flat):hover {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--destructive-color) 44%, transparent);
 }
-headerbar button.text-button:not(.raised):not(.suggested-action):not(.destructive-action),
-headerbar button.image-text-button:not(.raised):not(.suggested-action):not(.destructive-action),
-headerbar dropdown > button:not(.raised),
-actionbar button.text-button:not(.raised):not(.suggested-action):not(.destructive-action),
-actionbar button.image-text-button:not(.raised):not(.suggested-action):not(.destructive-action),
-searchbar button.text-button:not(.raised):not(.suggested-action):not(.destructive-action),
-searchbar button.image-text-button:not(.raised):not(.suggested-action):not(.destructive-action),
-.toolbar button.text-button:not(.raised):not(.suggested-action):not(.destructive-action),
-.toolbar button.image-text-button:not(.raised):not(.suggested-action):not(.destructive-action),
-popover button.text-button:not(.raised):not(.suggested-action):not(.destructive-action),
-popover button.image-text-button:not(.raised):not(.suggested-action):not(.destructive-action),
-tabbar button:not(.raised),
-viewswitcher button,
-windowcontrols button,
-.linked button,
-spinbutton > button {
+headerbar button.text-button:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),
+headerbar button.image-text-button:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),
+headerbar button.image-button:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),
+headerbar button.circular:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),
+headerbar dropdown:not(.flat):not(.raised) > button:not(.flat),
+headerbar menubutton:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd) > button:not(.flat),
+headerbar splitbutton:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd),
+actionbar button.text-button:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),
+actionbar button.image-text-button:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),
+actionbar button.image-button:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),
+actionbar button.circular:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),
+actionbar dropdown:not(.flat):not(.raised) > button:not(.flat),
+actionbar menubutton:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd) > button:not(.flat),
+actionbar splitbutton:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd),
+searchbar button.text-button:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),
+searchbar button.image-text-button:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),
+searchbar button.image-button:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),
+searchbar button.circular:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),
+searchbar dropdown:not(.flat):not(.raised) > button:not(.flat),
+searchbar menubutton:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd) > button:not(.flat),
+searchbar splitbutton:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd),
+.toolbar button.text-button:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),
+.toolbar button.image-text-button:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),
+.toolbar button.image-button:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),
+.toolbar button.circular:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),
+.toolbar dropdown:not(.flat):not(.raised) > button:not(.flat),
+.toolbar menubutton:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd) > button:not(.flat),
+.toolbar splitbutton:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd),
+popover button.text-button:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),
+popover button.image-text-button:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),
+popover button.image-button:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),
+popover button.circular:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),
+popover menubutton:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd) > button:not(.flat),
+menubutton.flat > button.text-button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),
+menubutton.flat > button.image-text-button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),
+menubutton.flat > button.image-button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),
+menubutton.flat > button.circular:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),
+tabbar button.text-button:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),
+tabbar button.image-text-button:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),
+tabbar button.image-button:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),
+tabbar button.circular:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),
+viewswitcher button.text-button:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),
+viewswitcher button.image-text-button:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),
+viewswitcher button.image-button:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),
+viewswitcher button.circular:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),
+windowcontrols button.image-button:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),
+windowcontrols button.circular:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),
+splitbutton > button.text-button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),
+splitbutton > button.image-text-button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),
+splitbutton > button.image-button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),
+splitbutton > button.circular:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),
+splitbutton > button.text-button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link):hover,
+splitbutton > button.image-text-button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link):hover,
+splitbutton > button.image-button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link):hover,
+splitbutton > button.circular:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link):hover,
+splitbutton > menubutton:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd) > button:not(.flat),
+splitbutton > menubutton:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd) > button:not(.flat):hover,
+splitbutton > menubutton > button.text-button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),
+splitbutton > menubutton > button.image-text-button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),
+splitbutton > menubutton > button.image-button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),
+splitbutton > menubutton > button.circular:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),
+splitbutton > menubutton > button.text-button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link):hover,
+splitbutton > menubutton > button.image-text-button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link):hover,
+splitbutton > menubutton > button.image-button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link):hover,
+splitbutton > menubutton > button.circular:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link):hover,
+spinbutton > button.image-button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),
+spinbutton > button.image-button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link):hover {
   box-shadow: none;
 }
 /* stock paints toasts one fixed grey, whatever the palette */
