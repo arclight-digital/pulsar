@@ -681,6 +681,7 @@ pub fn shell_grounds(info: Option<&[(String, InfoValue)]>) -> bool {
 /// Pulsar's look: light, not weight. Hairlines and the accent's glow for
 /// what is chosen; the rest of the window stays quiet.
 pub const CSS: &str = r#"
+.pulsar-menu { color: var(--window-fg-color); }
 .pulsar-menu .search { font-size: 1.3em; min-height: 46px; background: none; box-shadow: none;
                        outline: none; padding: 0 4px; caret-color: @accent_color; }
 .pulsar-menu .search > image { color: @accent_color; -gtk-icon-size: 20px; }

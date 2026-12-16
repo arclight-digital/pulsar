@@ -314,6 +314,7 @@ impl Menu {
             .margin_end(14)
             .build();
         entry.add_css_class("search");
+        entry.add_css_class("flat");
         b.append(&entry);
         b.append(&gtk::Box::builder().css_classes(["spectrum"]).build());
         let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::Browse).margin_top(2).margin_bottom(8).build();

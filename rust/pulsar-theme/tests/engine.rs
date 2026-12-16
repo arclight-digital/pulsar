@@ -1417,7 +1417,7 @@ fn gtk3_remaining_gtk4_and_shell_secondary_surface_borders_are_emitted() {
         "toggle-group:not(.flat):not(.osd),",
         "windowcontrols > button > image,",
         "windowcontrols > button:hover > image,",
-        "levelbar > trough > block.empty {",
+        "levelbar:not(.flat) > trough > block.empty {",
         "splitbutton.destructive-action:not(.flat) {",
         "headerbar button.arrow-button:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),",
         "headerbar .linked > button.image-button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),",
@@ -1437,7 +1437,7 @@ fn gtk3_remaining_gtk4_and_shell_secondary_surface_borders_are_emitted() {
         "button.image-button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link):hover,",
         "splitbutton:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):hover,",
         "toggle-group:not(.flat):not(.osd):hover,",
-        "levelbar > trough > block.empty {",
+        "levelbar:not(.flat) > trough > block.empty {",
         "headerbar splitbutton:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):hover,",
     ] {
         assert!(hc.contains(needle), "missing in HC block: {needle}");

@@ -81,6 +81,7 @@ fn a_cards_stylesheet_is_the_recorded_one_byte_for_byte() {
 fn the_shared_stylesheet_targets_the_classes_the_cards_and_picker_use() {
     for sel in [
         "flowboxchild.pt-child { padding: 0; border-radius: 18px; background: none; outline: none; }",
+        "box-shadow: 0 0 0 1px alpha(currentColor, .12), 0 1px 2px rgba(0,0,0,.18), 0 6px 18px rgba(0,0,0,.14);",
         "flowboxchild.pt-child:selected .pt-card { box-shadow: 0 0 0 3px var(--accent-bg-color), 0 10px 26px rgba(0,0,0,.22); }",
         ".pt-wall.loaded { opacity: 1; }",
         ".pt-busy { border-radius: 16px; background: rgba(0,0,0,.45); }",
@@ -90,7 +91,7 @@ fn the_shared_stylesheet_targets_the_classes_the_cards_and_picker_use() {
         assert!(CSS.contains(sel), "{sel}");
     }
     assert!(CSS.starts_with('\n') && CSS.ends_with("}\n"));
-    assert_eq!(CSS.lines().count(), 22);
+    assert_eq!(CSS.lines().count(), 23);
 }
 
 #[test]

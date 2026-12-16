@@ -33,7 +33,8 @@ pub const DOTS: [&str; 8] = ["accent", "red", "orange", "yellow", "green", "cyan
 pub const CSS: &str = "
 flowboxchild.pt-child { padding: 0; border-radius: 18px; background: none; outline: none; }
 flowboxchild.pt-child:selected { background: none; }
-.pt-card { border-radius: 16px; box-shadow: 0 1px 2px rgba(0,0,0,.18), 0 6px 18px rgba(0,0,0,.14);
+.pt-card { border-radius: 16px;
+           box-shadow: 0 0 0 1px alpha(currentColor, .12), 0 1px 2px rgba(0,0,0,.18), 0 6px 18px rgba(0,0,0,.14);
            transition: box-shadow 160ms ease-out; }
 flowboxchild.pt-child:hover .pt-card { box-shadow: 0 0 0 2px alpha(currentColor, .25), 0 10px 26px rgba(0,0,0,.22); }
 flowboxchild.pt-child:focus-visible .pt-card,

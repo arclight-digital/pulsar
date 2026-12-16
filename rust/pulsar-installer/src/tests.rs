@@ -964,3 +964,9 @@ fn apps_stage_progress_done_notes_and_nvidia_mok_warning() {
     assert_eq!(nvidia_mok_note(Some("vanilla"), true, false), None);
     assert_eq!(state(r#"[{"stage": "disk"}, {"stage": "apps"}]"#), Known::of("left", Some("fallback")));
 }
+
+#[test]
+fn destructive_erase_button_uses_destructive_fg_never_transparent_view_bg() {
+    assert!(crate::app::CSS.contains("color: var(--destructive-fg-color);"));
+    assert!(!crate::app::CSS.contains("color: var(--view-bg-color);"));
+}

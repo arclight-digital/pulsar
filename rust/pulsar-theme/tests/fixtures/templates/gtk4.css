@@ -118,7 +118,7 @@ spinbutton:not(.flat),
 switch:not(:checked),
 scale > trough,
 progressbar > trough,
-levelbar > trough > block.empty {
+levelbar:not(.flat) > trough > block.empty {
   box-shadow: inset 0 0 0 1px {{control_edge}};
 }
 button.text-button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link):hover,

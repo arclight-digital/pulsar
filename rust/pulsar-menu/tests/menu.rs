@@ -393,6 +393,11 @@ fn the_row_shows_the_answer_enter_copies_it_and_no_answer_keeps_no_old_one() {
     assert!(!it.matches("2^10"));
 }
 
+#[test]
+fn stylesheet_sets_window_fg_so_light_mode_without_background_class_stays_readable() {
+    assert!(pm::CSS.contains(".pulsar-menu { color: var(--window-fg-color); }"));
+}
+
 /// With the real qalc: `cargo test -- --ignored` where qalculate is installed.
 #[test]
 #[ignore]

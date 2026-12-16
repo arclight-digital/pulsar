@@ -39,11 +39,11 @@ pub const CSS: &str = r#"
                   background: var(--card-bg-color); }
     .in-callout-title { font-weight: 800; font-size: 1.05em; color: var(--destructive-color); }
     /* The button that erases is filled red: the theme's tinted red read as
-       switched off. A theme makes its red readable on its view background,
-       so the view background is readable on its red: dark text on a dark
-       theme's light red, light text on a light theme's deep one */
+       switched off. Use --destructive-fg-color (never --view-bg-color, which
+       is transparent under window glass) so the label stays contrast-verified
+       in every theme and mode. */
     .in-pill.destructive-action:not(:disabled) { background: var(--destructive-bg-color);
-                                                 color: var(--view-bg-color); }
+                                                 color: var(--destructive-fg-color); }
     .in-mark { opacity: 0; transform: translateY(14px) scale(0.96);
                transition: opacity 700ms ease-out, transform 900ms cubic-bezier(0.16, 1, 0.3, 1); }
     .in-mark.in { opacity: 1; transform: none; }

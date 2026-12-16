@@ -122,7 +122,7 @@ impl Launcher {
             .max_length(48)
             .primary_icon_name("document-edit-symbolic")
             .tooltip_text("Optional display name in the sidebar. Leave blank to name it from your prompt.")
-            .css_classes(["chip", "name-chip"])
+            .css_classes(["chip", "name-chip", "flat"])
             .valign(gtk::Align::Center)
             .build();
         let start = gtk::Button::builder()

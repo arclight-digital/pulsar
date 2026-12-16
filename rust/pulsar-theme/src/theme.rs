@@ -1308,7 +1308,7 @@ pub fn high_contrast_block(glass: bool, glow: bool) -> String {
          \x20 splitbutton.destructive-action:not(.flat),\n\
          \x20 splitbutton.destructive-action:not(.flat):hover,\n\
          \x20 entry:not(.flat), entry:not(.flat):hover, spinbutton:not(.flat), spinbutton:not(.flat):hover,\n\
-         \x20 scale > trough, progressbar > trough, levelbar > trough > block.empty {{\n\
+         \x20 scale > trough, progressbar > trough, levelbar:not(.flat) > trough > block.empty {{\n\
          \x20   box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor var(--border-opacity), transparent);\n\
          \x20 }}\n\
          \x20 switch:not(:checked), switch:not(:checked):hover {{ box-shadow: none; }}\n\

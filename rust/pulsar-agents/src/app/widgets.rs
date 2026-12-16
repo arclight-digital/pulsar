@@ -211,7 +211,7 @@ pub fn meter_bar(width: i32) -> gtk::LevelBar {
     let bar = gtk::LevelBar::builder()
         .min_value(0.0)
         .max_value(100.0)
-        .css_classes(["meter"])
+        .css_classes(["meter", "flat"])
         .valign(gtk::Align::Center)
         .width_request(width)
         .visible(false)
