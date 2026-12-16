@@ -9,9 +9,9 @@
 //!                             fidelity. Writes gate-report.json; exit 1 on
 //!                             any failure.
 //!
-//!   scenario glass | switchers | overview-glass | glass-picks | leaks
-//!                             the rest of the gate (glassy.rs, leaks.rs), each
-//!                             with a <name>-report.json and exit 1 on failure
+//!   scenario glass | switchers | overview-glass | glass-picks | leaks | a11y
+//!                             the rest of the gate (glassy.rs, leaks.rs, a11y.rs),
+//!                             each with a <name>-report.json and exit 1 on failure
 //!   scenario lockscreen [theme...]   the lock screen's glass and contrast (lock.rs)
 //!   scenario folders                 an app folder opened again and again
 //!   scenario firstlogin | restart | picker | desktops [theme...] | sheets [theme...]
@@ -21,6 +21,7 @@
 //! Screenshot, dconf, pulsar-theme and pulsar-theme-data, pkill and
 //! gresource, all run by name. The screenshots are read with GdkPixbuf.
 
+mod a11y;
 mod glassy;
 #[allow(dead_code)]
 mod json;
@@ -982,6 +983,7 @@ fn main() {
         "glass-picks" => glassy::glass_picks(),
         "lockscreen" => lock::lockscreen(rest),
         "leaks" => leaks::leaks(rest),
+        "a11y" => a11y::a11y(rest),
         m => Err(format!("no scenario is named {m}")),
     };
     // finally: whatever happened, no app and no Shell outlives the run

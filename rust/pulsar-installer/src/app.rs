@@ -50,6 +50,9 @@ pub const CSS: &str = r#"
     /* Host Grotesk's contextual alternates make the X in a model number
        (HFS001TEJ9X115N) a multiplication sign */
     window { font-feature-settings: "calt" 0; }
+    @media (prefers-reduced-motion: reduce) {
+        .in-mark { transform: none; transition: none; }
+    }
     "#;
 
 /// What a GTK callback couldn't do, on stderr; the app goes on.

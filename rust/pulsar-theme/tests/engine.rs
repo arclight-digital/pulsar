@@ -1265,3 +1265,113 @@ fn a_keyfile_glib_cant_read_is_left_alone_and_the_rest_is_applied() {
     assert_eq!(e.read(&f), "[Context]\nfilesystems\n");
     assert!(e.gtk4().exists());
 }
+
+#[test]
+fn a11y_semantic_fg_switch_knobs_focus_rings_and_dim_opacity_are_written() {
+    let e = Env::new("a11y-tokens");
+    e.ok(&["set", "pulsar", "--no-restart"]);
+    let css4 = e.read(&e.gtk4());
+    for var in [
+        "--destructive-fg-color: #101014;",
+        "--success-fg-color: #101014;",
+        "--warning-fg-color: #101014;",
+        "--error-fg-color: #101014;",
+        "--dim-opacity: 65%;",
+    ] {
+        assert!(css4.contains(var), "missing {var} in gtk4.css");
+    }
+    assert!(css4.contains("switch:checked > slider,\nswitch:checked:hover > slider,\nswitch:checked:active > slider { background-color: #101014; }"));
+    assert!(css4.contains(":focus:focus-visible { outline-color: #3ecbff; }"));
+    assert!(css4.contains("button.suggested-action:focus:focus-visible { outline-offset: 2px; }"));
+    assert!(css4.contains("button.destructive-action:focus:focus-visible {\n  outline-color: var(--destructive-color);\n  outline-offset: 2px;\n}"));
+
+    let css3 = e.read(&e.gtk3());
+    for var in [
+        "@define-color destructive_fg_color ",
+        "@define-color success_fg_color ",
+        "@define-color warning_fg_color ",
+        "@define-color error_fg_color ",
+        "@define-color success_color ",
+        "@define-color warning_color ",
+        "@define-color error_color ",
+    ] {
+        assert!(css3.contains(var), "missing {var} in gtk3.css");
+    }
+    assert!(css3.contains("switch:checked > slider,\nswitch:checked:hover > slider,\nswitch:checked:active > slider { background-color: "));
+}
+
+#[test]
+fn high_contrast_yields_gtk4_live_and_suspends_gtk3_until_toggled_off() {
+    let e = Env::new("high-contrast");
+    mkdirs(&e.data.join("themes/adw-gtk3"));
+    e.setkey("/org/gnome/desktop/interface/color-scheme", "'prefer-dark'");
+    e.glass_on();
+    e.setkey("/org/gnome/shell/extensions/pulsar-theme/glow", "true");
+    e.ok(&["set", "pulsar", "--no-restart"]);
+    let css4 = e.read(&e.gtk4());
+    assert!(css4.contains("@media (prefers-contrast: more) {"));
+    assert!(css4.contains("--dim-opacity: 90%;"));
+    assert!(css4.contains("backdrop-filter: none;"));
+    assert!(css4.contains("box-shadow: none;"));
+    assert!(css4.contains("@media (prefers-contrast: no-preference) {"));
+    assert!(css4.contains("@define-color accent_color #3ecbff;"));
+    assert_eq!(e.key("/org/gnome/desktop/interface/gtk-theme"), "'adw-gtk3-dark'");
+    assert!(e.read(&e.gtk3()).contains("@define-color window_bg_color "));
+
+    // Flip High Contrast on and run window-glass (as glass.js does): GTK 3
+    // suspends its overrides and leaves gtk-theme alone; GTK 4 keeps its live
+    // @media (prefers-contrast: more) yield without glow/backdrop-filter.
+    e.setkey("/org/gnome/desktop/interface/gtk-theme", "'HighContrastInverse'");
+    e.setkey("/org/gnome/desktop/a11y/interface/high-contrast", "true");
+    e.ok(&["window-glass"]);
+    let css3_hc = e.read(&e.gtk3());
+    assert!(css3_hc.contains("High contrast active: Pulsar GTK 3 overrides suspended."));
+    assert!(!css3_hc.contains("@define-color window_bg_color"));
+    assert_eq!(e.key("/org/gnome/desktop/interface/gtk-theme"), "'HighContrastInverse'");
+    let css4_hc = e.read(&e.gtk4());
+    assert!(css4_hc.contains("@media (prefers-contrast: more) {"));
+    assert!(!css4_hc.contains("backdrop-filter"));
+
+    // Flip High Contrast back off: window-glass --if-stale detects GTK 3 HC
+    // staleness even with window-glass disabled and restores themed GTK 3.
+    e.setkey("/org/gnome/shell/extensions/pulsar-theme/window-glass", "false");
+    e.setkey("/org/gnome/desktop/a11y/interface/high-contrast", "false");
+    e.ok(&["window-glass", "--if-stale"]);
+    assert!(e.read(&e.gtk3()).contains("@define-color window_bg_color "));
+    assert_eq!(e.key("/org/gnome/desktop/interface/gtk-theme"), "'adw-gtk3-dark'");
+}
+
+#[test]
+fn audit_passes_every_shipped_theme_including_interactive_and_a11y_checks() {
+    let e = Env::new("audit-all");
+    let o = e.ok(&["audit"]);
+    assert!(o.stdout.contains("PASS"), "{}", o.stdout);
+    assert!(!o.stdout.contains("FAIL"), "{}", o.stdout);
+}
+
+#[test]
+fn phase2_control_hairlines_glass_sheet_rims_and_overlay_solid_resets_are_emitted() {
+    let e = Env::new("phase2-glass");
+    e.glass_on();
+    e.ok(&["set", "pulsar", "--no-restart"]);
+    let css4 = e.read(&e.gtk4());
+    // Interactive control hairlines & entry focus-within
+    assert!(css4.contains("spinbutton:focus-within, entry:focus-within { outline-color: #3ecbff; }"));
+    assert!(css4.contains("switch:not(:checked),"));
+    assert!(css4.contains("box-shadow: inset 0 0 0 1px rgba(233, 237, 247, 0.15);"));
+    // Missing libadwaita floating solid resets under glass
+    assert!(css4.contains("banner > revealer > widget, infobar > revealer > box, filechooser actionbar > revealer > box, bottom-sheet > sheet, dialog-host > dialog.view sheet {"));
+    // Glass-over-glass sheet & popover rims (with background-color: transparent still immediately before backdrop-filter)
+    assert!(css4.contains("popover > contents {\n  box-shadow: inset 0 0 0 1px rgba("));
+    assert!(css4.contains("backdrop-filter: blur(12px) url(\"pulsar-backdrop.svg#dark-popover\");\n  box-shadow: inset 0 0 0 1px rgba(233, 237, 247, 0.14), 0 8px 28px rgba(0, 0, 6, 0.42);"));
+    // Light glass cards now use foreground hairline instead of invisible white-on-white
+    assert!(css4.contains("box-shadow: inset 0 0 0 1px rgba(36, 31, 61, 0.12), 0 1px 3px rgba(0, 0, 6, 0.08);"));
+
+    // Shell sheet: raised control hairlines, switch track, slider trough, and sheet_edge on glass cards
+    let dark_shell = e.read(&e.state.join("shell/gnome-shell-dark.css"));
+    assert!(dark_shell.contains(".quick-toggle, .quick-toggle-has-menu {\n  border: 1px solid rgba(233, 237, 247, 0.15); }"));
+    assert!(dark_shell.contains(".quick-toggle-has-menu .quick-toggle,\n.quick-toggle-has-menu .quick-toggle-menu-button {\n  background-color: transparent; color: #e9edf7; border: none; }"));
+    assert!(dark_shell.contains(".toggle-switch { background-color: rgba(233, 237, 247, 0.2); box-shadow: inset 0 0 0 1px rgba(233, 237, 247, 0.15); }"));
+    assert!(dark_shell.contains("-barlevel-background-color: rgba(233, 237, 247, 0.18);"));
+    assert!(dark_shell.contains("background-color: rgba(233, 237, 247, 0.045); box-shadow: inset 0 0 0 1px rgba(233, 237, 247, 0.14);"));
+}

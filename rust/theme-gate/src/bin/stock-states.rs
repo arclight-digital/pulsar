@@ -149,7 +149,7 @@ static FAMILIES: LazyLock<Vec<Family>> = LazyLock::new(|| {
         Family {
             name: "accent",
             pat: Pat::Rx(rx(r"\.calendar-today|\.button\.default|\.keyboard-brightness-level \.button:.*checked|\.quick-toggle(-has-menu)?\b.*:checked")),
-            colors: c(&[("rest", "{{accent}}"), ("hover", "{{accent_hover}}"), ("press", "{{accent}}")]),
+            colors: c(&[("rest", "{{accent}}"), ("hover", "{{accent_hover}}"), ("press", "{{accent_active}}")]),
         },
         // the ground between workspaces while they slide, and the on-screen
         // keyboard's tray
@@ -192,9 +192,9 @@ static FAMILIES: LazyLock<Vec<Family>> = LazyLock::new(|| {
             ]),
         },
         // controls that are a faint foreground lift at rest
-        Family { name: "raised", pat: Pat::Raised, colors: w("0.08", "0.13", "0.18") },
+        Family { name: "raised", pat: Pat::Raised, colors: w("0.1", "0.16", "0.22") },
         // text fields: StEntry's own steps
-        Family { name: "entry", pat: Pat::Rx(rx(r"\.search-entry|\.folder-name-entry")), colors: w("0.08", "0.11", "0.11") },
+        Family { name: "entry", pat: Pat::Rx(rx(r"\.search-entry|\.folder-name-entry")), colors: w("0.1", "0.14", "0.1") },
         // everything flat at rest: calendar cells, flat buttons, tiles, list rows
         Family {
             name: "flat",
@@ -383,12 +383,70 @@ fn accent_leaks(stock: &[String], template: &str) -> BTreeMap<(String, String), 
         .collect()
 }
 
-fn accent_value(value: &str) -> String {
-    let mut v = value.to_string();
-    for (k, r) in ACCENT {
-        v = v.replace(k, r);
+fn accent_value(sel: &str, key: &str, value: &str) -> String {
+    if key == "color" {
+        if sel.contains(".shell-link") {
+            return "{{accent_text}}".into();
+        }
+        if value.contains("st-transparentize") {
+            let mut v = value.to_string();
+            for (k, r) in ACCENT {
+                v = v.replace(k, r);
+            }
+            return v;
+        }
+        return "{{accent_fg}}".into();
     }
-    v
+    if value.contains("st-transparentize") {
+        let mut v = value.to_string();
+        for (k, r) in ACCENT {
+            v = v.replace(k, r);
+        }
+        return v;
+    }
+    if sel.contains(":active") {
+        "{{accent_active}}".into()
+    } else if sel.contains(":hover") {
+        "{{accent_hover}}".into()
+    } else {
+        "{{accent}}".into()
+    }
+}
+
+/// Focus rings and drop targets stock draws with `-st-accent-color` inside an
+/// `inset 0 0 0 2px` box-shadow: restate in `{{focus_ring}}` on neutral
+/// controls and `{{accent_fg}}` on accent-filled controls so every keyboard
+/// focus ring clears WCAG 1.4.11 (3:1) in every theme.
+fn focus_ring_leaks(stock: &[String], template: &str) -> BTreeMap<String, String> {
+    let named_bs: BTreeSet<String> =
+        rules(&with_values(template)).into_iter().filter(|(_, d)| d.contains_key("box-shadow")).flat_map(|(s, _)| s).collect();
+    let mut values: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for css in stock {
+        let mut per_sheet: BTreeMap<String, String> = BTreeMap::new();
+        for (sels, decls) in rules(css) {
+            if let Some(v) = decls.get("box-shadow").filter(|v| v.contains("inset 0 0 0 2px") && v.contains("-st-accent")) {
+                for s in sels {
+                    per_sheet.insert(s, v.clone());
+                }
+            }
+        }
+        for (s, v) in per_sheet {
+            values.entry(s).or_default().push(v);
+        }
+    }
+    values
+        .into_iter()
+        .filter(|(s, _)| !named_bs.contains(s) && allowed(s).is_none())
+        .map(|(s, vs)| {
+            let imp = if vs.iter().any(|v| v.contains("!important")) { " !important" } else { "" };
+            let accent_ctrl = s.contains(".default")
+                || s.contains(".calendar-today")
+                || s.contains(":checked")
+                || vs.iter().any(|v| v.contains("st-lighten(-st-accent") || v.contains("st-darken(-st-accent"));
+            let color = if accent_ctrl { "{{accent_fg}}" } else { "{{focus_ring}}" };
+            (s, format!("inset 0 0 0 2px {color}{imp}"))
+        })
+        .collect()
 }
 
 fn leaks(stock: &[String], template: &str) -> BTreeMap<String, String> {
@@ -502,6 +560,9 @@ fn main() -> ExitCode {
             for ((s, k), v) in accent_leaks(&sheets, &template) {
                 found.insert(format!("{s} ({k}, accent)"), v);
             }
+            for (s, v) in focus_ring_leaks(&sheets, &template) {
+                found.insert(format!("{s} (focus-ring)"), v);
+            }
             for (s, v) in &found {
                 println!("{s}  <- stock {v}");
             }
@@ -570,7 +631,8 @@ fn main() -> ExitCode {
             }
             let mut accents: Vec<((String, String), Vec<String>)> = Vec::new();
             for ((s, key), v) in accent_leaks(&sheets, &bare) {
-                push(&mut accents, (key, accent_value(&v)), s);
+                let val = accent_value(&s, &key, &v);
+                push(&mut accents, (key, val), s);
             }
             if !accents.is_empty() {
                 println!(
@@ -579,6 +641,19 @@ fn main() -> ExitCode {
                 );
                 for ((key, value), sels) in &accents {
                     println!("{} {{\n  {key}: {value}; }}", sels.join(",\n"));
+                }
+            }
+            let mut rings: Vec<(String, Vec<String>)> = Vec::new();
+            for (s, v) in focus_ring_leaks(&sheets, &bare) {
+                push(&mut rings, v, s);
+            }
+            if !rings.is_empty() {
+                println!(
+                    "/* Keyboard focus rings and drop targets, contrast-verified in every theme\n   \
+                     (focus_ring on neutral controls, accent_fg on accent-filled ones). */"
+                );
+                for (value, sels) in &rings {
+                    println!("{} {{\n  box-shadow: {value}; }}", sels.join(",\n"));
                 }
             }
             println!("{END}");

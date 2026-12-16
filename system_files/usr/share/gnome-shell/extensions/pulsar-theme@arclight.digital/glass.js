@@ -14,10 +14,9 @@
 //    solid.
 //  * Lighting: one source per surface -- the button that opened a menu, the
 //    screen edge an OSD or banner comes from. A cheap shader draws the rim
-//    facing it, a little spill, a Fresnel glint inside the edge, faint
-//    scatter and grain, and the date menu's divider. The rim warms while the
-//    battery is low and goes the theme's red for a critical banner or a
-//    battery about to run out.
+//    facing it, a little spill, a Fresnel glint inside the edge, and the
+//    date menu's divider. The rim warms while the battery is low and goes
+//    the theme's red for a critical banner or a battery about to run out.
 //  * Power-on: when a surface appears its rim traces out from the source.
 //  * Focus brackets: four corner brackets around the control the keyboard
 //    is on, beside the stock focus ring (never instead of it).
@@ -107,9 +106,10 @@ const EDGE_SAMPLE = 24;
 // the dash) casts: soft and ambient, from no direction -- 2px down, fading
 // over 22px, in the theme's own deep ground (deepShadow()), at alpha
 // [light theme, dark theme]. With the darkened band just inside the edge
-// ([light, dark], drawn by the light) it lifts the glass off what is behind
-// it. Drawn by the blur's mask, not CSS, because a box-shadow would be
-// clipped by the BoxPointer's offscreen buffer; BLUR_PAD leaves it room.
+// ([light, dark], drawn in the backdrop under content) it lifts the glass
+// off what is behind it. Drawn by the blur's mask, not CSS, because a
+// box-shadow would be clipped by the BoxPointer's offscreen buffer;
+// BLUR_PAD leaves it room.
 const SHADOW = {y: 2, blur: 22, alpha: [0.14, 0.38]};
 const EDGE_DARK = [0.14, 0.32];
 // The theme's deep ground (background_deep), read off the top bar's glass
@@ -141,13 +141,13 @@ const LIGHT_PAD = 48;
 // off where the source passes from one side of each point to the other.
 // A panel button sits about 25px off its menu, and lights it cleanly.
 const LIGHT_MIN_DISTANCE = 24;
-const GRAIN = 0.008;
 const GAIN = 1.3;
 const POWER_ON_MS = 300;
 // The lens: [rim band px, bend px, red/blue dispersion, sharpness at the rim].
-// Menus, OSDs and banners are thick glass; windows are a thin pane, bent a
-// little and never sharp (no copy kept for them).
-const SURFACE_LENS = [28, 14, 0.12, 0.63];
+// Menus, OSDs and banners keep the prismatic bevel inside the outer padding
+// band so sharp backdrop edges stay off the controls; windows are a thin
+// pane, bent a little and never sharp (no copy kept for them).
+const SURFACE_LENS = [16, 7, 0.08, 0.35];
 const WINDOW_LENS = [10, 4, 0, 0];
 // libadwaita's window shape, measured on GNOME 50: the frame rect, its 1px
 // border included, with 16px corners (15 inside the border). The mask
@@ -191,10 +191,29 @@ export function setTint(t) {
 // the ramp's reach either side of the theme's lightness, in OKLab L
 const PALETTE_RANGE = 0.12;
 
+// Minimum WCAG contrast kept between glass + near-source bloom and foreground.
+// 5.8 leaves headroom for 10% button washes and translucent glass cards on top
+// of the lit glass so every label and icon stays above 4.5:1 across all themes.
+const SURFACE_CONTRAST = 5.8;
+// WCAG relative luminance of an sRGB (0..1) color
+const linear = u => u <= 0.04045 ? u / 12.92 : ((u + 0.055) / 1.055) ** 2.4;
+const gamma = u => u <= 0.0031308 ? u * 12.92 : 1.055 * u ** (1 / 2.4) - 0.055;
+const wcagY = c => 0.2126 * linear(c[0]) + 0.7152 * linear(c[1]) + 0.0722 * linear(c[2]);
+// `c` taken in linear light toward white or black until its luminance is
+// `y`: exactly y, since luminance is linear there
+function toLuminance(c, y) {
+    const l = c.map(linear), yc = wcagY(c);
+    if (y >= yc) {
+        const t = yc >= 1 ? 0 : (y - yc) / (1 - yc);
+        return l.map(v => gamma(v + (1 - v) * t));
+    }
+    const t = yc <= 0 ? 0 : y / yc;
+    return l.map(v => gamma(v * t));
+}
+
 // sRGB (0..1) to OKLab, for the ramp's colors (the shader does the pixels)
 function oklab([r, g, b]) {
-    const lin = u => u <= 0.04045 ? u / 12.92 : ((u + 0.055) / 1.055) ** 2.4;
-    [r, g, b] = [lin(r), lin(g), lin(b)];
+    [r, g, b] = [linear(r), linear(g), linear(b)];
     const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
     const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
     const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
@@ -207,12 +226,17 @@ const mixLab = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
 // A surface's ramp, all in OKLab: its own color (surf, sRGB 0..1), below
 // it the deep ground on a dark theme (`deep`, sRGB) or a tinted shade on a
 // light one, above it the accent (dark) or the surface itself (light); the
-// light's color is the accent.
-function paletteFor(surf, fg, accent, lt, deep) {
+// light's color is the accent. `bounds` clamps final OKLab L after the
+// near-source bloom so glass never drops foreground text below AA contrast.
+export function paletteFor(surf, fg, accent, lt, deep) {
     const s = oklab(surf), acc = oklab(accent);
     const lo = lt ? mixLab(s, mixLab(oklab(fg), acc, 0.5), 0.45) : oklab(deep);
     const hi = lt ? s : mixLab(s, acc, 0.45);
-    return {surf: s, lo, hi, glow: acc};
+    const ys = wcagY(surf), yf = wcagY(fg);
+    const bounds = yf > ys
+        ? [0, oklab(toLuminance(surf, Math.max(ys, (yf + 0.05) / SURFACE_CONTRAST - 0.05)))[0]]
+        : [oklab(toLuminance(surf, Math.min(ys, SURFACE_CONTRAST * (yf + 0.05) - 0.05)))[0], 1];
+    return {surf: s, lo, hi, glow: acc, bounds};
 }
 
 // The top bar's own color, which the sheet gives it as -pulsar-glass-tint
@@ -252,6 +276,7 @@ uniform vec3 pSurf;
 uniform vec3 pLo;
 uniform vec3 pHi;
 uniform vec3 pGlow;
+uniform vec2 pLim;
 uniform vec4 src;
 vec3 toLinear(vec3 c) {
   c = clamp(c, 0.0, 1.0);
@@ -351,12 +376,32 @@ if (pal.x > 0.0) {
   float de = length(dv);
   if (de > 1e-6) c = pSurf + dv * (pal.w * softLimit(de / pal.w) / de);
   /* the source tints the glass near it, fading over a third of the frost's
-     reach (210px across the lab's 470px-tall panel) */
+     reach, plus a soft edge-facing scatter inside the glass under controls;
+     lightness eases into the surface's WCAG contrast ceiling (pLim) so
+     high-headroom themes keep their full gradient while low-headroom themes
+     never drop foreground text below AA contrast */
   if (pal2.y > 0.0 && src.w > 0.0) {
-    c = mix(c, pGlow, min(1.0, pal2.y * 0.45 * exp(-dl / (src.w / 3.0))));
+    float bw = min(1.0, pal2.y * 0.45 * exp(-dl / (src.w / 3.0)));
+    if (d < 0.0) {
+      vec2 sp = src.z > 0.5 ? vec2(clamp(f.x, rect.x + radius, rect.x + rect.z - radius), src.y) : src.xy;
+      vec2 e = (f - ctr) / max(b, vec2(1.0));
+      vec2 ns = normalize(sign(e) * pow(abs(e), vec2(7.0)) / max(b, vec2(1.0)) + 1e-6);
+      float faceS = max(dot(ns, normalize(sp - f + 1e-4)), 0.0);
+      float att = 1.0 / (1.0 + pow(dl / 280.0, 2.0));
+      bw = min(1.0, bw + pal2.y * exp(d / 18.0) * faceS * att * 0.14);
+    }
+    c = mix(c, pGlow, bw);
     /* the whole glass gives back part of the tint's average lift (pal2.w) */
     c.x -= pal2.w;
   }
+  if (c.x > pSurf.x && pLim.y < 1.0) {
+    float room = max(pLim.y - pSurf.x, 0.0);
+    c.x = pSurf.x + (room > 1e-4 ? room * softLimit((c.x - pSurf.x) / room) : 0.0);
+  } else if (c.x < pSurf.x && pLim.x > 0.0) {
+    float room = max(pSurf.x - pLim.x, 0.0);
+    c.x = pSurf.x - (room > 1e-4 ? room * softLimit((pSurf.x - c.x) / room) : 0.0);
+  }
+  c.x = clamp(c.x, pLim.x, pLim.y);
   rgb = fromLab(c);
   /* what GTK paints over a popup's glass (its body at alpha under, in
      the surface's own color, which shows the popup's shape: see cut),
@@ -791,7 +836,7 @@ class PulsarLiveBlur extends Clutter.Effect {
         this._loc = {};
         for (const u of ['tex', 'size', 'rect', 'radius', 'shadow', 'shadowGeom', 'opacity', 'soft',
             'uvScale', 'sharp', 'sharpScale', 'lens', 'edgeDark', 'under', 'cut', 'cutRect',
-            'pal', 'pal2', 'pSurf', 'pLo', 'pHi', 'pGlow', 'src'])
+            'pal', 'pal2', 'pSurf', 'pLo', 'pHi', 'pGlow', 'pLim', 'src'])
             this._loc[u] = this._mask.get_uniform_location(u);
         this._mask.set_uniform_1i(this._loc.tex, 0);
         this._mask.set_uniform_1i(this._loc.sharp, 1);
@@ -866,12 +911,14 @@ class PulsarLiveBlur extends Clutter.Effect {
         this._palette = p ? {lift: p.glow[0] - p.surf[0], light, range: p.range ?? PALETTE_RANGE} : null;
         if (!p) {
             this._f('pal', 0, 0, 0, 0);
+            this._f('pLim', 0, 1);
         } else {
             this._f('pal', 1, PALETTE.detail, PALETTE.ambient, p.within ?? PALETTE.within);
             this._f('pSurf', ...p.surf);
             this._f('pLo', ...p.lo);
             this._f('pHi', ...p.hi);
             this._f('pGlow', ...p.glow);
+            this._f('pLim', ...(p.bounds ?? [0, 1]));
         }
         this._darken();
         this.queue_repaint();
@@ -1445,22 +1492,14 @@ uniform float line;
 uniform vec3 acc;
 uniform vec3 neu;
 uniform float gain;
-uniform float grain;
 uniform float lt;
 uniform float divx;
-uniform float scale;
 uniform float trace;
 uniform float alarm;
 uniform float opacity;
-uniform float darkEdge;
 float sd(vec2 p, vec2 b, float r) {
   vec2 q = abs(p) - b + r;
   return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
-}
-float hash(vec2 p) {
-  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
-  p3 += dot(p3, p3.yzx + 33.33);
-  return fract((p3.x + p3.y) * p3.z);
 }
 `;
 const LIGHT_CODE = `
@@ -1508,36 +1547,21 @@ if (divx > 0.0) {
   float inY = smoothstep(y0, y0 + 40.0, f.y) * (1.0 - smoothstep(y1 - 40.0, y1, f.y));
   dv = exp(-x / 0.55) * inY * (0.08 + 0.5 / (1.0 + pow(dist / 320.0, 2.0))) * gain * trace;
 }
-/* scatter inside the glass, and the grain that also keeps the blur from
-   banding */
-float sc = 0.0;
-float g = 0.0;
-if (d < 0.0) {
-  /* the rounded box's exact normal jumps at the edges of each corner's
-     square, which the scatter (16px deep) drew as a square in the corners
-     facing the light; a superellipse's normal turns smoothly everywhere */
-  vec2 e = p / b;
-  vec2 ns = normalize(sign(e) * pow(abs(e), vec2(7.0)) / b + 1e-6);
-  float faceS = max(dot(ns, L), 0.0);
-  sc = (exp(-dist / 230.0) * 0.09 + exp(d / 16.0) * faceS * att * 0.05) * gain * 0.5 * trace;
-  g = (hash(floor(f * scale)) - 0.5) * grain;
-}
-/* the darkened edge (iOS 27): a thin band just inside the border, drawn
-   over the surface's tint -- in the backdrop the tint would hide it. Its
-   alpha darkens what is below while the light above still adds. */
-float dk = d < -1.0 ? darkEdge * exp((d + 1.0) / 2.2) : 0.0;
+/* Rim specular, outer Fresnel glint, and the date menu divider only:
+   interior bloom, dithering, and the darkened inner edge live in the
+   backdrop (MASK_CODE) underneath controls and text so nothing veils them. */
 if (lt < 0.5) {
-  vec3 hot = mix(acc, vec3(1.0), smoothstep(0.5, 1.1, I) * 0.55);
-  vec3 c = hot * I + vec3(fr) + neu * dv * 0.7 + acc * sc + vec3(max(g, 0.0));
-  cogl_color_out = vec4(c, dk) * opacity;
+  vec3 hot = mix(acc, vec3(1.0), smoothstep(0.5, 1.1, I) * 0.40);
+  vec3 c = hot * I + vec3(fr) + neu * dv * 0.7;
+  cogl_color_out = vec4(c, 0.0) * opacity;
 } else {
-  float al = clamp(I * 0.9 + dv * 0.6 + sc * 0.8, 0.0, 1.0);
-  cogl_color_out = vec4(acc * al, max(al, dk)) * opacity;
+  float al = clamp(I * 0.9 + dv * 0.6, 0.0, 1.0);
+  cogl_color_out = vec4(acc * al, al) * opacity;
 }
 `;
 
-const LIGHT_UNIFORMS = ['size', 'rect', 'radius', 'light', 'line', 'acc', 'neu', 'gain', 'grain', 'lt', 'divx',
-    'scale', 'trace', 'alarm', 'opacity', 'darkEdge'];
+const LIGHT_UNIFORMS = ['size', 'rect', 'radius', 'light', 'line', 'acc', 'neu', 'gain', 'lt', 'divx',
+    'trace', 'alarm', 'opacity'];
 
 // Draws the light straight onto the stage as one rectangle at the actor's
 // exact coordinates -- no offscreen: an offscreen effect's texture is
@@ -1560,13 +1584,9 @@ const LightEffect = GObject.registerClass({
         for (const u of LIGHT_UNIFORMS)
             this._loc[u] = this._pipeline.get_uniform_location(u);
         this.set('gain', GAIN);
-        this.set('grain', GRAIN);
         this.set('alarm', 0);
-        this.set('darkEdge', 0);
         this._trace = 1;
         this.set('trace', 1);
-        this._scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
-        this._u('scale', this._scale);
     }
 
     get trace() {
@@ -1604,15 +1624,6 @@ const LightEffect = GObject.registerClass({
             if (opacity !== this._opacity) {
                 this._opacity = opacity;
                 this._u('opacity', opacity / 255);
-            }
-            // The grain is one cell per device pixel: the scale of the view
-            // this paints (1.25 draws 1.25 device pixels to a logical one,
-            // where St's own scale says 1). Painted anywhere else (a
-            // screenshot), the last view's.
-            const view = Views.get(paintContext.get_framebuffer());
-            if (view && view.scale !== this._scale) {
-                this._scale = view.scale;
-                this._u('scale', view.scale);
             }
             paintContext.get_framebuffer().draw_textured_rectangle(this._pipeline, 0, 0, w, h, 0, 0, 1, 1);
         }
@@ -2147,12 +2158,15 @@ class Surface {
             this._light.set('neu', ...rgb(tone ? accent : pick('-pulsar-light-neutral') ?? accent));
             this._light.set('lt', this._lt);
             // a soft ambient shadow in the theme's deep ground, and the
-            // darkened edge inside the rim, drawn over the tint by the light
+            // darkened edge inside the rim, drawn in the backdrop under content
             const i = this._lt ? 0 : 1;
             this._blur.setShadow(...deepShadow(this._lt), SHADOW.alpha[i]);
-            this._blur.setEdgeDark(0);
-            this._light.set('darkEdge', EDGE_DARK[i]);
+            this._blur.setEdgeDark(EDGE_DARK[i]);
             this._radius = node.get_border_radius(St.Corner.TOPLEFT);
+        }
+        if (!this._owner.powerOn) {
+            this._lightActor.remove_transition('@effects.pulsar-light.trace');
+            this._light.trace = 1;
         }
         this._queue();
     }
@@ -2580,21 +2594,6 @@ const LOCK_CONTRAST = 5;
 const LOCK_DEPTH = 0.7;
 const LOCK_WITHIN = 0.5;
 const LOCK_RANGE = 0.16;
-// WCAG relative luminance of an sRGB (0..1) color
-const linear = u => u <= 0.04045 ? u / 12.92 : ((u + 0.055) / 1.055) ** 2.4;
-const gamma = u => u <= 0.0031308 ? u * 12.92 : 1.055 * u ** (1 / 2.4) - 0.055;
-const wcagY = c => 0.2126 * linear(c[0]) + 0.7152 * linear(c[1]) + 0.0722 * linear(c[2]);
-// `c` taken in linear light toward white or black until its luminance is
-// `y`: exactly y, since luminance is linear there
-function toLuminance(c, y) {
-    const l = c.map(linear), yc = wcagY(c);
-    if (y >= yc) {
-        const t = yc >= 1 ? 0 : (y - yc) / (1 - yc);
-        return l.map(v => gamma(v + (1 - v) * t));
-    }
-    const t = yc <= 0 ? 0 : y / yc;
-    return l.map(v => gamma(v * t));
-}
 
 // The unlock dialog's LockGlass. Unlocked, a LockGlass stays on its dialog
 // as it slides away (release()); locked again before the slide has ended,
@@ -3081,7 +3080,13 @@ class FocusBrackets {
         return this._owner.brackets && this._keyboard &&
             f instanceof St.Widget && f.get_stage() && f.get_paint_opacity() > 0 && !(f instanceof St.Entry) && f.mapped && f.can_focus &&
             f.has_style_pseudo_class('focus') &&
-            (f instanceof St.Button || f.has_style_class_name('popup-menu-item')) &&
+            (f instanceof St.Button ||
+                f.has_style_class_name('popup-menu-item') ||
+                f.has_style_class_name('slider') ||
+                f.has_style_class_name('slider-bin') ||
+                f.has_style_class_name('toggle-switch') ||
+                f.has_style_class_name('check-box') ||
+                f.has_style_class_name('item-box')) &&
             Main.layoutManager.uiGroup.contains(f);
     }
 
@@ -3109,7 +3114,7 @@ class FocusBrackets {
                 this);
         }
         const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
-        const pad = 4 * scale;
+        const pad = 5 * scale;
         const [x, y] = f.get_transformed_position();
         const [w, h] = f.get_transformed_size();
         const rect = {x: x - pad, y: y - pad, width: w + 2 * pad, height: h + 2 * pad};
@@ -3127,11 +3132,19 @@ class FocusBrackets {
             this._hiding = false;
             this._area.remove_all_transitions();
             this._area.set(rect);
-            this._area.opacity = 0;
-            this._area.show();
-            this._area.ease({opacity: 255, duration: 120, mode: Clutter.AnimationMode.EASE_OUT_QUAD});
-        } else {
+            if (this._owner.animations) {
+                this._area.opacity = 0;
+                this._area.show();
+                this._area.ease({opacity: 255, duration: 120, mode: Clutter.AnimationMode.EASE_OUT_QUAD});
+            } else {
+                this._area.opacity = 255;
+                this._area.show();
+            }
+        } else if (this._owner.animations) {
             this._area.ease({...rect, duration: 140, mode: Clutter.AnimationMode.EASE_OUT_QUAD});
+        } else {
+            this._area.remove_all_transitions();
+            this._area.set(rect);
         }
         // A menu slides and scales in as it opens: settle on where it lands.
         // And while shown, keep checking: a closing menu, a dialog going away
@@ -3151,8 +3164,13 @@ class FocusBrackets {
     _hide() {
         if (!this._area?.visible || this._hiding)
             return;
-        this._hiding = true;
         this._area.remove_all_transitions();
+        if (!this._owner.animations) {
+            this._hiding = false;
+            this._area.hide();
+            return;
+        }
+        this._hiding = true;
         this._area.ease({
             opacity: 0, duration: 100, mode: Clutter.AnimationMode.EASE_OUT_QUAD,
             // stopped (shown again, or destroyed) is not finished
@@ -3170,16 +3188,28 @@ class FocusBrackets {
         const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
         const c = area.get_theme_node().get_foreground_color();
         const lw = 2 * scale;
+        const casing = 4 * scale;
         const arm = Math.max(4 * scale, Math.min(12 * scale, w / 3, h / 3));
-        const i = lw / 2;
-        cr.setSourceRGBA(c.red / 255, c.green / 255, c.blue / 255, 0.95);
-        cr.setLineWidth(lw);
-        for (const [x, y, dx, dy] of [[i, i, 1, 1], [w - i, i, -1, 1], [i, h - i, 1, -1], [w - i, h - i, -1, -1]]) {
-            cr.moveTo(x, y + dy * arm);
-            cr.lineTo(x, y);
-            cr.lineTo(x + dx * arm, y);
-        }
-        cr.stroke();
+        const i = casing / 2;
+        const corners = [[i, i, 1, 1], [w - i, i, -1, 1], [i, h - i, 1, -1], [w - i, h - i, -1, -1]];
+        const stroke = (len, width) => {
+            cr.setLineWidth(width);
+            for (const [x, y, dx, dy] of corners) {
+                cr.moveTo(x, y + dy * len);
+                cr.lineTo(x, y);
+                cr.lineTo(x + dx * len, y);
+            }
+            cr.stroke();
+        };
+        // Contrasting casing under the accent stroke keeps brackets readable
+        // across glass, wallpapers, and accent-filled buttons.
+        if (luminance(c) > 0.35)
+            cr.setSourceRGBA(11 / 255, 14 / 255, 26 / 255, 0.85);
+        else
+            cr.setSourceRGBA(1, 1, 1, 0.90);
+        stroke(arm + scale, casing);
+        cr.setSourceRGBA(c.red / 255, c.green / 255, c.blue / 255, 0.98);
+        stroke(arm, lw);
         cr.$dispose();
     }
 
@@ -3257,6 +3287,7 @@ export class Glass {
         this._glassy = GLASSY;
         this._battery = null;           // 'warn' / 'alert' / null, from UPower
         this._a11y = new Gio.Settings({schema_id: 'org.gnome.desktop.a11y.interface'});
+        this._iface = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
         const self = this;
         // Isolate every Shell prototype hook so a GNOME major upgrade renaming
         // one private method logs a clear pulsar-theme: warning (caught by
@@ -3389,6 +3420,7 @@ export class Glass {
             this._sync();
             this._engine('window-glass');
         }, this);
+        this._iface.connectObject('changed::enable-animations', () => this._sync(), this);
         Main.sessionMode.connectObject('updated', () => this._sync(), this);
         // 'hiding', not only 'hidden': the top bar's glass fades back in as
         // the overview closes, not after it has gone
@@ -3624,8 +3656,12 @@ export class Glass {
         return this._allowed && this._settings.get_boolean('glow');
     }
 
+    get animations() {
+        return this._iface?.get_boolean('enable-animations') !== false;
+    }
+
     get powerOn() {
-        return this.lighting && this._settings.get_boolean('power-on');
+        return this.lighting && this.animations && this._settings.get_boolean('power-on');
     }
 
     // Not suspended with the rest: a GTK window's translucency is in the
@@ -4164,6 +4200,7 @@ export class Glass {
         Views.unwatch();
         this._settings.disconnectObject(this);
         this._a11y.disconnectObject(this);
+        this._iface?.disconnectObject(this);
         this._upower?.disconnectObject(this);
         Main.sessionMode.disconnectObject(this);
         Main.overview.disconnectObject(this);

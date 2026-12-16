@@ -86,6 +86,8 @@ export default class PulsarThemeExtension extends Extension {
             if (key.startsWith('picture-'))
                 this._reloadSoon();
         });
+        this._a11y = new Gio.Settings({schema_id: 'org.gnome.desktop.a11y.interface'});
+        this._hcId = this._a11y.connect('changed::high-contrast', () => this._reload());
         this._themeCtx = St.ThemeContext.get_for_stage(global.stage);
         this._themeChangedId = this._themeCtx.connect('changed', () => {
             // Our own load/unload emits this too: only a NEW theme object
@@ -168,6 +170,8 @@ export default class PulsarThemeExtension extends Extension {
         this._iface = null;
         this._bg?.disconnect(this._bgId);
         this._bg = null;
+        this._a11y?.disconnect(this._hcId);
+        this._a11y = null;
         this._themeCtx?.disconnect(this._themeChangedId);
         if (this._reloadId)
             GLib.source_remove(this._reloadId);
@@ -332,6 +336,10 @@ export default class PulsarThemeExtension extends Extension {
         this._reloading = true;
         try {
             this._unload();
+            // High Contrast uses stock gnome-shell-high-contrast.css without
+            // Pulsar overrides layered on top.
+            if (this._a11y?.get_boolean('high-contrast') === true)
+                return;
             const path = this._path();
             // A fresh GFile each time: St.Theme caches parsed sheets per GFile.
             if (path) {

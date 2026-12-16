@@ -173,3 +173,79 @@ pub fn covers(k: &str, outer: &Json, inner: &Json, tol: f64) -> Vec<String> {
     }
     f
 }
+
+/// What is wrong with a live High Contrast transition (off -> on -> off).
+pub fn a11y_hc_faults(before: &Json, on: &Json, after: &Json) -> Vec<String> {
+    let mut f = Vec::new();
+    let i = |v: &Json, k: &str| v.get(k).and_then(Json::as_i64);
+    if i(before, "sheets") != Some(1) {
+        f.push(format!("before HC: expected 1 custom sheet, got {}", shown(before.get("sheets"))));
+    }
+    for k in ["uiGlass", "uiLit", "uiGlow", "panel", "brackets"] {
+        if !flag(before, k) {
+            f.push(format!("before HC: {k} not active"));
+        }
+    }
+    if i(on, "sheets") != Some(0) {
+        f.push(format!("in HC: custom Shell sheet still loaded ({})", shown(on.get("sheets"))));
+    }
+    for k in ["uiGlass", "uiLit", "uiGlow", "panel", "brackets"] {
+        if flag(on, k) {
+            f.push(format!("in HC: {k} still active"));
+        }
+    }
+    if !flag(on, "gtk4Hc") {
+        f.push("in HC: gtk-4.0/gtk.css missing live prefers-contrast: more block".into());
+    }
+    if !flag(on, "gtk3Hc") {
+        f.push("in HC: gtk-3.0/gtk.css not suspended for High Contrast".into());
+    }
+    if i(after, "sheets") != Some(1) {
+        f.push(format!("after HC off: expected 1 custom sheet reloaded, got {}", shown(after.get("sheets"))));
+    }
+    for k in ["uiGlass", "uiLit", "uiGlow", "panel", "brackets"] {
+        if !flag(after, k) {
+            f.push(format!("after HC off: {k} did not return"));
+        }
+    }
+    if flag(after, "gtk3Hc") {
+        f.push("after HC off: gtk-3.0/gtk.css stayed suspended".into());
+    }
+    f
+}
+
+/// What is wrong with a reduced-motion + FocusBrackets probe (animations off -> on).
+pub fn a11y_motion_faults(reduced: &Json, restored: &Json) -> Vec<String> {
+    let mut f = Vec::new();
+    let i = |v: &Json, k: &str| v.get(k).and_then(Json::as_i64);
+    let num = |v: &Json, k: &str| v.get(k).and_then(Json::as_f64);
+    if reduced.get("animations").and_then(Json::as_bool) != Some(false) {
+        f.push(format!("reduced motion: Glass.animations was {}", shown(reduced.get("animations"))));
+    }
+    if reduced.get("powerOn").and_then(Json::as_bool) != Some(false) {
+        f.push(format!("reduced motion: Glass.powerOn was {}", shown(reduced.get("powerOn"))));
+    }
+    if !flag(reduced, "toggleWanted") {
+        f.push("reduced motion: FocusBrackets rejected focused quick-toggle".into());
+    }
+    if !flag(reduced, "sliderWanted") {
+        f.push("reduced motion: FocusBrackets rejected focused slider".into());
+    }
+    if !flag(reduced, "bracketsVisible") || i(reduced, "bracketsOpacity") != Some(255) {
+        f.push(format!(
+            "reduced motion: FocusBrackets did not snap visible at opacity 255 (visible={} opacity={})",
+            shown(reduced.get("bracketsVisible")),
+            shown(reduced.get("bracketsOpacity")),
+        ));
+    }
+    if !num(reduced, "trace").is_some_and(|t| near(t, 1.0, 0.01)) {
+        f.push(format!("reduced motion: power-on trace did not snap to 1 (got {})", shown(reduced.get("trace"))));
+    }
+    if restored.get("animations").and_then(Json::as_bool) != Some(true) {
+        f.push(format!("motion restored: Glass.animations was {}", shown(restored.get("animations"))));
+    }
+    if restored.get("powerOn").and_then(Json::as_bool) != Some(true) {
+        f.push(format!("motion restored: Glass.powerOn was {}", shown(restored.get("powerOn"))));
+    }
+    f
+}

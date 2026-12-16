@@ -34,6 +34,8 @@ const THIRD: f64 = 1.0 / 3.0;
 
 pub const BLACK: Color = Color { r: 0.0, g: 0.0, b: 0.0 };
 pub const WHITE: Color = Color { r: 1.0, g: 1.0, b: 1.0 };
+/// Near-black foreground option for light accent/semantic fills (#101014).
+pub const INK: Color = Color { r: 16.0 / 255.0, g: 16.0 / 255.0, b: 20.0 / 255.0 };
 
 impl Color {
     pub fn new(r: f64, g: f64, b: f64) -> Color {
@@ -366,4 +368,100 @@ pub fn ensure_contrast(fg: &Color, bg: &Color, target: f64, toward: &Color) -> C
         c = fg.mix(toward, i as f64 / 20.0);
     }
     c
+}
+
+/// Move `c`'s OKLab lightness away from the surfaces until it clears `target`
+/// against every background in `bgs` (preserving hue/chroma rather than
+/// washing out toward foreground).
+pub fn fit_contrast_all(c: Color, bgs: &[Color], target: f64, dark: bool) -> Color {
+    if bgs.iter().all(|bg| c.contrast(bg) >= target) {
+        return c;
+    }
+    let (mut l, a, b) = c.oklab();
+    let step = if dark { 0.01 } else { -0.01 };
+    let mut n = c;
+    for _ in 0..100 {
+        l += step;
+        n = from_oklab(l, a, b);
+        if bgs.iter().all(|bg| n.contrast(bg) >= target) || !(0.0 < l && l < 1.0) {
+            return n;
+        }
+    }
+    n
+}
+
+/// Semantic fill and its accessible foreground (white or near-black INK),
+/// nudging the fill's OKLab lightness only if a custom theme sits in the
+/// mid-lightness dead zone where neither clears WCAG AA 4.5:1.
+pub fn semantic_bg_fg(raw: Color) -> (Color, Color) {
+    let fg = readable_on(&raw, &[WHITE, INK]);
+    if fg.contrast(&raw) >= 4.5 {
+        return (raw, fg);
+    }
+    let (mut l, a, b) = raw.oklab();
+    let step = if fg.lum() > 0.5 { -0.01 } else { 0.01 };
+    let mut bg = raw;
+    for _ in 0..100 {
+        l += step;
+        bg = from_oklab(l, a, b);
+        if fg.contrast(&bg) >= 4.5 || !(0.0 < l && l < 1.0) {
+            return (bg, fg);
+        }
+    }
+    (bg, fg)
+}
+
+/// Monotonic (hover, active) accent states in OKLab lightness, both clearing
+/// WCAG AA 4.5:1 against `accent_fg`. Uses the mode's preferred direction
+/// (lighter on dark, darker on light) when both states pass; otherwise flips
+/// both states together away from `accent_fg` so hover and active never
+/// step in opposite directions.
+pub fn accent_states(accent: &Color, accent_fg: &Color, dark: bool) -> (Color, Color) {
+    let (l, a, b) = accent.oklab();
+    let pref = if dark { 1.0 } else { -1.0 };
+    let step = |dir: f64, delta: f64| from_oklab((l + dir * delta).clamp(0.0, 1.0), a, b);
+    let cand_h = step(pref, 0.045);
+    let cand_a = step(pref, 0.09);
+    if cand_h.contrast(accent_fg) >= 4.5 && cand_a.contrast(accent_fg) >= 4.5 {
+        return (cand_h, cand_a);
+    }
+    let dir = -pref;
+    let h = step(dir, 0.045);
+    let act = step(dir, 0.09);
+    let fg_dark = accent_fg.lum() < 0.18;
+    (
+        fit_contrast_all(h, &[*accent_fg], 4.5, fg_dark),
+        fit_contrast_all(act, &[*accent_fg], 4.5, fg_dark),
+    )
+}
+
+/// Least foreground opacity (>= `start`) whose composite over every surface
+/// in `bgs` clears `target` contrast against that surface.
+pub fn contrast_alpha(fg: &Color, bgs: &[Color], start: f64, target: f64) -> f64 {
+    let mut a = round_to(start, 2).clamp(0.0, 1.0);
+    while a < 1.0 {
+        if bgs.iter().all(|bg| bg.mix(fg, a).contrast(bg) >= target) {
+            return a;
+        }
+        a = round_to((a + 0.02).min(1.0), 2);
+    }
+    1.0
+}
+
+/// Translucent accent alphas `(btn_rest, btn_hover, clock_rest, clock_hover)`
+/// for the top bar's active menu pill when `foreground` stays >= `target` on
+/// every panel ground at a visible pill opacity (clock_hover >= 0.22); None
+/// when a solid accent pill with `accent_fg` is required instead.
+pub fn panel_active_alphas(fg: &Color, accent: &Color, panel_bgs: &[Color], target: f64) -> Option<(f64, f64, f64, f64)> {
+    let mut ch = 0.43;
+    while ch >= 0.22 - 1e-9 {
+        if panel_bgs.iter().all(|bg| fg.contrast(&bg.mix(accent, ch)) >= target) {
+            let cr = round_to(ch - 0.05, 2);
+            let bh = cr;
+            let br = round_to(ch - 0.10, 2);
+            return Some((br, bh, cr, ch));
+        }
+        ch = round_to(ch - 0.01, 2);
+    }
+    None
 }

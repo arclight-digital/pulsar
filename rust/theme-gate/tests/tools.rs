@@ -93,7 +93,7 @@ fn emit_writes_the_block_by_family_and_state_without_the_old_one() {
         &ck.join("system_files/usr/share/pulsar/theme/templates/gnome-shell.css"),
         "/* BEGIN stock states (rust/theme-gate: stock-states emit) */\n.button:hover { background-color: red; }\n/* END stock states */\n.button { background-color: #000; }\n",
     );
-    write(&d.join("stock.css"), ".button { background-color: #36363a; }\n.button:hover, .button:active:hover { background-color: #3d3d41; }\n.message-close-button:hover { background-color: #3d3d41; }\n.flat.message-close-button:hover { background-color: #3d3d41; }\n.icon-button:checked { background-color: #3d3d41; color: st-transparentize(white, 0.35); }\n.toggle-switch:checked { background-color: st-lighten(-st-accent-color, 5%); }\n");
+    write(&d.join("stock.css"), ".button { background-color: #36363a; }\n.button:hover, .button:active:hover { background-color: #3d3d41; }\n.button:focus { box-shadow: inset 0 0 0 2px st-transparentize(-st-accent-color, 0.2) !important; }\n.button.default:focus { box-shadow: inset 0 0 0 2px st-transparentize(st-lighten(-st-accent-color, 30%), 0.2) !important; }\n.check-box:focus StBin { box-shadow: inset 0 0 0 2px st-transparentize(-st-accent-color, 0.65); }\n.message-close-button:hover { background-color: #3d3d41; }\n.flat.message-close-button:hover { background-color: #3d3d41; }\n.icon-button:checked { background-color: #3d3d41; color: st-transparentize(white, 0.35); }\n.toggle-switch:checked { background-color: -st-accent-color; }\n.toggle-switch:checked:hover { background-color: st-lighten(-st-accent-color, 5%); }\n.check-box:checked:active StIcon { background-color: st-darken(-st-accent-color, 7%); color: st-darken(-st-accent-fg-color, 7%); }\n.shell-link { color: st-lighten(-st-accent-color, 20%); }\n");
     let o = stock_states(&ck, &["emit", d.join("stock.css").to_str().unwrap()]);
     assert_eq!(o.status.code(), Some(0), "{}", err(&o));
     assert_eq!(
@@ -106,10 +106,10 @@ fn emit_writes_the_block_by_family_and_state_without_the_old_one() {
    Generated: edit FAMILIES in the script, not these lines. */
 .button:hover,
 .message-close-button:hover {
-  background-color: rgba({{foreground_rgb}}, 0.13); }
+  background-color: rgba({{foreground_rgb}}, 0.16); }
 .button:active:hover,
 .icon-button:checked {
-  background-color: rgba({{foreground_rgb}}, 0.18); }
+  background-color: rgba({{foreground_rgb}}, 0.22); }
 .flat.message-close-button:hover {
   background-color: rgba({{foreground_rgb}}, 0.08); }
 /* Text stock sets in its own foreground, in the theme's (TEXT_SPECIAL: the
@@ -118,8 +118,24 @@ fn emit_writes_the_block_by_family_and_state_without_the_old_one() {
   color: rgba({{foreground_rgb}}, 0.65); }
 /* Stock's accent fills, in the theme's accent rather than the nearest of
    GNOME's named ones (ACCENT). */
+.check-box:checked:active StIcon {
+  background-color: {{accent_active}}; }
+.check-box:checked:active StIcon {
+  color: {{accent_fg}}; }
+.shell-link {
+  color: {{accent_text}}; }
 .toggle-switch:checked {
-  background-color: st-lighten({{accent}}, 5%); }
+  background-color: {{accent}}; }
+.toggle-switch:checked:hover {
+  background-color: {{accent_hover}}; }
+/* Keyboard focus rings and drop targets, contrast-verified in every theme
+   (focus_ring on neutral controls, accent_fg on accent-filled ones). */
+.button.default:focus {
+  box-shadow: inset 0 0 0 2px {{accent_fg}} !important; }
+.button:focus {
+  box-shadow: inset 0 0 0 2px {{focus_ring}} !important; }
+.check-box:focus StBin {
+  box-shadow: inset 0 0 0 2px {{focus_ring}}; }
 /* END stock states */
 "
     );

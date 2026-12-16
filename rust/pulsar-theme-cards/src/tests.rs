@@ -84,11 +84,13 @@ fn the_shared_stylesheet_targets_the_classes_the_cards_and_picker_use() {
         "flowboxchild.pt-child:selected .pt-card { box-shadow: 0 0 0 3px var(--accent-bg-color), 0 10px 26px rgba(0,0,0,.22); }",
         ".pt-wall.loaded { opacity: 1; }",
         ".pt-busy { border-radius: 16px; background: rgba(0,0,0,.45); }",
+        "@media (prefers-reduced-motion: reduce) {",
+        ".pt-card, .pt-wall { transition: none; }",
     ] {
         assert!(CSS.contains(sel), "{sel}");
     }
     assert!(CSS.starts_with('\n') && CSS.ends_with("}\n"));
-    assert_eq!(CSS.lines().count(), 19);
+    assert_eq!(CSS.lines().count(), 22);
 }
 
 #[test]

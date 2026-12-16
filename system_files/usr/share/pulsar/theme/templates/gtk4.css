@@ -2,14 +2,18 @@
   --accent-bg-color: {{accent}};
   --accent-fg-color: {{accent_fg}};
   --accent-color: {{accent_text}};
-  --destructive-bg-color: {{red}};
-  --destructive-color: {{red}};
-  --success-bg-color: {{green}};
-  --success-color: {{green}};
-  --warning-bg-color: {{yellow}};
-  --warning-color: {{yellow}};
-  --error-bg-color: {{red}};
-  --error-color: {{red}};
+  --destructive-bg-color: {{destructive_bg}};
+  --destructive-fg-color: {{destructive_fg}};
+  --destructive-color: {{destructive_text}};
+  --success-bg-color: {{success_bg}};
+  --success-fg-color: {{success_fg}};
+  --success-color: {{success_text}};
+  --warning-bg-color: {{warning_bg}};
+  --warning-fg-color: {{warning_fg}};
+  --warning-color: {{warning_text}};
+  --error-bg-color: {{error_bg}};
+  --error-fg-color: {{error_fg}};
+  --error-color: {{error_text}};
   --window-bg-color: {{window_bg}};
   --window-fg-color: {{foreground}};
   --view-bg-color: {{view_bg}};
@@ -35,6 +39,101 @@
   --overview-fg-color: {{foreground}};
   --active-toggle-bg-color: {{selection}};
   --active-toggle-fg-color: {{foreground}};
+  --dim-opacity: {{dim_opacity}};
+}
+/* Mirror semantic colors into legacy @define-color names for GTK 4 apps that
+   still reference @accent_color / @warning_color / @sidebar_bg_color (including
+   Pulsar Agents and Command Menu). Scoped to no-preference so High Contrast
+   restores libadwaita's untouched @define-color tokens. */
+@media (prefers-contrast: no-preference) {
+  @define-color accent_bg_color {{accent}};
+  @define-color accent_fg_color {{accent_fg}};
+  @define-color accent_color {{accent_text}};
+  @define-color destructive_bg_color {{destructive_bg}};
+  @define-color destructive_fg_color {{destructive_fg}};
+  @define-color destructive_color {{destructive_text}};
+  @define-color success_bg_color {{success_bg}};
+  @define-color success_fg_color {{success_fg}};
+  @define-color success_color {{success_text}};
+  @define-color warning_bg_color {{warning_bg}};
+  @define-color warning_fg_color {{warning_fg}};
+  @define-color warning_color {{warning_text}};
+  @define-color error_bg_color {{error_bg}};
+  @define-color error_fg_color {{error_fg}};
+  @define-color error_color {{error_text}};
+  @define-color window_bg_color {{window_bg}};
+  @define-color window_fg_color {{foreground}};
+  @define-color view_bg_color {{view_bg}};
+  @define-color view_fg_color {{foreground}};
+  @define-color sidebar_bg_color {{sidebar_bg}};
+  @define-color sidebar_fg_color {{foreground}};
+  @define-color card_bg_color {{card_bg}};
+  @define-color card_fg_color {{foreground}};
+}
+/* Checked switch handle takes the contrast-verified accent foreground so
+   bright accents (cyan, green, amber) stay readable. */
+switch:checked > slider,
+switch:checked:hover > slider,
+switch:checked:active > slider { background-color: {{accent_fg}}; }
+/* Solid contrast-verified keyboard focus ring (libadwaita's 50% accent ring
+   drops below WCAG 1.4.11's 3:1 on many palettes). */
+:focus:focus-visible { outline-color: {{focus_ring}}; }
+spinbutton:focus-within, entry:focus-within { outline-color: {{focus_ring}}; }
+.osd :focus:focus-visible, .osd:focus:focus-visible {
+  outline-color: color-mix(in srgb, var(--accent-color) 85%, transparent);
+}
+button.suggested-action:focus:focus-visible { outline-offset: 2px; }
+button.destructive-action:focus:focus-visible {
+  outline-color: var(--destructive-color);
+  outline-offset: 2px;
+}
+/* Tactile hairlines on raised controls, inputs, switches, and troughs so
+   interactive boundaries stay sharp over translucent glass and light cards. */
+button.text-button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),
+button.image-text-button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),
+button.raised:not(.suggested-action):not(.destructive-action):not(.osd):not(.card),
+button.pill:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd),
+dropdown > button:not(.flat),
+entry:not(.flat),
+spinbutton:not(.flat),
+switch:not(:checked),
+scale > trough,
+progressbar > trough {
+  box-shadow: inset 0 0 0 1px {{control_edge}};
+}
+button.text-button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link):hover,
+button.image-text-button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link):hover,
+button.raised:not(.suggested-action):not(.destructive-action):not(.osd):not(.card):hover,
+button.pill:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):hover,
+dropdown > button:not(.flat):hover,
+entry:not(.flat):hover,
+spinbutton:not(.flat):hover,
+switch:not(:checked):hover {
+  box-shadow: inset 0 0 0 1px {{control_edge_hover}};
+}
+button.destructive-action:not(.flat) {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--destructive-color) 28%, transparent);
+}
+button.destructive-action:not(.flat):hover {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--destructive-color) 44%, transparent);
+}
+headerbar button.text-button:not(.raised):not(.suggested-action):not(.destructive-action),
+headerbar button.image-text-button:not(.raised):not(.suggested-action):not(.destructive-action),
+headerbar dropdown > button:not(.raised),
+actionbar button.text-button:not(.raised):not(.suggested-action):not(.destructive-action),
+actionbar button.image-text-button:not(.raised):not(.suggested-action):not(.destructive-action),
+searchbar button.text-button:not(.raised):not(.suggested-action):not(.destructive-action),
+searchbar button.image-text-button:not(.raised):not(.suggested-action):not(.destructive-action),
+.toolbar button.text-button:not(.raised):not(.suggested-action):not(.destructive-action),
+.toolbar button.image-text-button:not(.raised):not(.suggested-action):not(.destructive-action),
+popover button.text-button:not(.raised):not(.suggested-action):not(.destructive-action),
+popover button.image-text-button:not(.raised):not(.suggested-action):not(.destructive-action),
+tabbar button:not(.raised),
+viewswitcher button,
+windowcontrols button,
+.linked button,
+spinbutton > button {
+  box-shadow: none;
 }
 /* stock paints toasts one fixed grey, whatever the palette */
 toast { background-color: {{popover}}; color: {{foreground}}; }

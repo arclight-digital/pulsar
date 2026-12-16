@@ -226,6 +226,8 @@ export class FakeActor extends Signals {
     queue_redraw() {}
 
     queue_relayout() {}
+
+    remove_transition() {}
 }
 
 // Clutter.Effect and the shader effects

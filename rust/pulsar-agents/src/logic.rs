@@ -345,6 +345,15 @@ pub const CSS: &str = r#"
 .pulsar-agents progressbar.term-progress progress { min-height: 2px; border-radius: 0; background-color: @accent_color; }
 .pulsar-agents progressbar.term-progress.error progress { background-color: @error_color; }
 .pulsar-agents progressbar.term-progress.paused progress { background-color: @warning_color; }
+@media (prefers-reduced-motion: reduce) {
+    .pulsar-agents button.filter-pill, .pulsar-agents .inbox-row, .pulsar-agents button.attn,
+    .pulsar-agents .sessions row.project, .pulsar-agents row.project .fold,
+    .pulsar-agents row.project button.project-add, .pulsar-agents .sessions row.session,
+    .pulsar-agents .tile, .pulsar-agents .tile-new, .pulsar-agents .statusbar .changes-btn,
+    .pulsar-agents .files row, .pulsar-agents .inbox-tab,
+    .pulsar-agents .home-box button.suggested-action, .pulsar-agents .resume-card { transition: none; }
+    .pulsar-agents .sessions row.just-moved { animation-name: none; }
+}
 "#;
 
 /// The session area in the terminal's colors: its background under the

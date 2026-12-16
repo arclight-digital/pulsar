@@ -33,6 +33,10 @@ const CSS: &str = "
 .wl-switchrow { padding: 10px 16px; border-radius: 999px; background-color: alpha(currentColor, 0.05); }
 .wl-bottom { padding: 14px 22px 18px; }
 .wl-note { opacity: 0.62; font-size: 0.92em; }
+@media (prefers-reduced-motion: reduce) {
+    .wl-mark { transform: none; transition: none; }
+    .wl-rise { transition: none; }
+}
 ";
 
 /// A label: centered (and center-justified) at xalign 0.5, else left-justified.

@@ -710,4 +710,7 @@ pub const CSS: &str = r#"
 .pulsar-menu .empty { margin: 56px 40px; }
 .pulsar-menu .empty-title { font-weight: 600; font-size: 1.05em; }
 .pulsar-menu .empty image { color: alpha(currentColor, .35); }
+@media (prefers-reduced-motion: reduce) {
+    .pulsar-menu row, .pulsar-menu .tile { transition: none; }
+}
 "#;

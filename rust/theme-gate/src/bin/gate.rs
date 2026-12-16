@@ -17,7 +17,11 @@
 //!      and (`glass-picks`) none of it comes first under the pointer;
 //!   7. leaks (the `leaks` scenario): no stock color shows through on any
 //!      Shell surface in any state, and every checked quick toggle is accent;
-//!   8. in each of them, the Shell logged no pulsar-theme warning (glass.js
+//!   8. accessibility (the `a11y` scenario): live High Contrast toggles unload
+//!      custom Shell sheets and yield GTK 4/3, desktop glass labels and icons
+//!      pass WCAG contrast over lit glass, and reduced motion disables
+//!      power-on and FocusBrackets easing;
+//!   9. in each of them, the Shell logged no pulsar-theme warning (glass.js
 //!      catches its own errors and only warns) and no JS error.
 //!
 //!   gate [image]      default ghcr.io/arclight-digital/pulsar:latest
@@ -170,9 +174,9 @@ fn main() {
     if !report_ok(&out.join("gate-report.json")) {
         rc = 1;
     }
-    // The glass, switchers and leaks scenarios, each in a Shell of its own; the same rule:
-    // no report is a FAIL.
-    for scenario in ["glass", "switchers", "overview-glass", "glass-picks", "leaks"] {
+    // The glass, switchers, leaks and a11y scenarios, each in a Shell of its own;
+    // the same rule: no report is a FAIL.
+    for scenario in ["glass", "switchers", "overview-glass", "glass-picks", "leaks", "a11y"] {
         let report = out.join(format!("{scenario}-report.json"));
         let _ = std::fs::remove_file(&report);
         println!("== {scenario}");

@@ -2,11 +2,18 @@
 @define-color accent_bg_color {{accent}};
 @define-color accent_fg_color {{accent_fg}};
 @define-color accent_color {{accent_text}};
-@define-color destructive_bg_color {{red}};
-@define-color destructive_color {{red}};
-@define-color success_bg_color {{green}};
-@define-color warning_bg_color {{yellow}};
-@define-color error_bg_color {{red}};
+@define-color destructive_bg_color {{destructive_bg}};
+@define-color destructive_fg_color {{destructive_fg}};
+@define-color destructive_color {{destructive_text}};
+@define-color success_bg_color {{success_bg}};
+@define-color success_fg_color {{success_fg}};
+@define-color success_color {{success_text}};
+@define-color warning_bg_color {{warning_bg}};
+@define-color warning_fg_color {{warning_fg}};
+@define-color warning_color {{warning_text}};
+@define-color error_bg_color {{error_bg}};
+@define-color error_fg_color {{error_fg}};
+@define-color error_color {{error_text}};
 @define-color window_bg_color {{window}};
 @define-color window_fg_color {{foreground}};
 @define-color view_bg_color {{view}};
@@ -28,5 +35,8 @@
 @define-color theme_text_color {{foreground}};
 @define-color theme_selected_bg_color {{accent}};
 @define-color theme_selected_fg_color {{accent_fg}};
+switch:checked > slider,
+switch:checked:hover > slider,
+switch:checked:active > slider { background-color: {{accent_fg}}; }
 {{glow3}}
 {{glass3}}

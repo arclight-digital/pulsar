@@ -27,7 +27,7 @@ const LOCK_PERCENTILE: f64 = 0.02;
 /// pixels inside its box in `png` (the screen with it hidden): a
 /// translucent color laid over each pixel first, as it is drawn; a ring
 /// measured on its band along the box's edge only.
-fn label_contrast(png: &Path, label: &Json) -> R<Option<f64>> {
+pub(crate) fn label_contrast(png: &Path, label: &Json) -> R<Option<f64>> {
     let pb = Pixbuf::from_file(png).map_err(|e| format!("{}: {e}", png.display()))?;
     let (px, rs, n) = (pb.read_pixel_bytes(), pb.rowstride() as i64, pb.n_channels() as i64);
     let rect = label.get("rect").unwrap_or(&Json::Null);

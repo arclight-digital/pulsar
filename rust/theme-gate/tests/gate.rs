@@ -108,6 +108,36 @@ fn a_probed_value_of_another_type_is_not_taken_as_set() {
 }
 
 #[test]
+fn a11y_hc_and_reduced_motion_judgments_catch_every_regression() {
+    let hc_before = j(r#"{"sheets": 1, "uiGlass": true, "uiLit": true, "uiGlow": true, "panel": true, "brackets": true, "gtk4Hc": true, "gtk3Hc": false}"#);
+    let hc_on = j(r#"{"sheets": 0, "uiGlass": false, "uiLit": false, "uiGlow": false, "panel": false, "brackets": false, "gtk4Hc": true, "gtk3Hc": true}"#);
+    let hc_after = j(r#"{"sheets": 1, "uiGlass": true, "uiLit": true, "uiGlow": true, "panel": true, "brackets": true, "gtk4Hc": true, "gtk3Hc": false}"#);
+    assert_eq!(judge::a11y_hc_faults(&hc_before, &hc_on, &hc_after), Vec::<String>::new());
+
+    let mut leaky = hc_on.clone();
+    leaky.set("sheets", Json::from(1));
+    leaky.set("uiGlow", Json::Bool(true));
+    leaky.set("gtk3Hc", Json::Bool(false));
+    let faults = judge::a11y_hc_faults(&hc_before, &leaky, &hc_after);
+    assert_eq!(faults.len(), 3, "{faults:?}");
+    assert!(faults.iter().any(|s| s.contains("custom Shell sheet still loaded")));
+    assert!(faults.iter().any(|s| s.contains("uiGlow still active")));
+    assert!(faults.iter().any(|s| s.contains("gtk-3.0/gtk.css not suspended")));
+
+    let reduced = j(r#"{"animations": false, "powerOn": false, "toggleWanted": true, "sliderWanted": true, "bracketsVisible": true, "bracketsOpacity": 255, "trace": 1.0}"#);
+    let restored = j(r#"{"animations": true, "powerOn": true}"#);
+    assert_eq!(judge::a11y_motion_faults(&reduced, &restored), Vec::<String>::new());
+
+    let mut bad_motion = reduced.clone();
+    bad_motion.set("powerOn", Json::Bool(true));
+    bad_motion.set("sliderWanted", Json::Bool(false));
+    bad_motion.set("bracketsOpacity", Json::from(0));
+    bad_motion.set("trace", json::float(0.3));
+    let mfaults = judge::a11y_motion_faults(&bad_motion, &restored);
+    assert_eq!(mfaults.len(), 4, "{mfaults:?}");
+}
+
+#[test]
 fn colors_within_ten_are_close() {
     assert!(judge::close("#242933", "#2e3339", 10) && !judge::close("#242933", "#2e3440", 10));
     assert!(!judge::close("#000000", "#242933", 10));
@@ -188,7 +218,7 @@ fn out(o: &Output) -> String {
     String::from_utf8_lossy(&o.stdout).into_owned()
 }
 
-const SCENARIOS: [&str; 5] = ["glass", "switchers", "overview-glass", "glass-picks", "leaks"];
+const SCENARIOS: [&str; 6] = ["glass", "switchers", "overview-glass", "glass-picks", "leaks", "a11y"];
 
 #[test]
 fn the_gate_passes_when_every_scenario_writes_an_ok_report() {
@@ -212,7 +242,7 @@ fn the_gate_passes_when_every_scenario_writes_an_ok_report() {
     assert!(log.lines().nth(1).unwrap().starts_with(&format!(
         "run --rm --userns=keep-id --security-opt label=disable --tmpfs /tmp:rw,exec,mode=1777 -v {ctx}/tests/theme-gate:/gate:ro -v {ctx}/.preview/theme-gate:/out -e GATE_OUT=/out -e SIZE=2560x1600 localhost/pulsar-theme-gate:latest /usr/libexec/theme-gate/session gate"
     )));
-    assert_eq!(log.lines().count(), 7);
+    assert_eq!(log.lines().count(), 8);
 }
 
 #[test]
@@ -228,7 +258,7 @@ fn no_gate_report_is_a_fail_whatever_the_exit_status() {
 fn a_report_that_says_not_ok_or_is_missing_or_a_failed_run_fails_the_gate() {
     let (d, repo) = bench("bad", "FROM t AS rust");
     let o = gate(&d, &repo, &[("BAD", "leaks")], &[]);
-    assert!(out(&o).ends_with("ran leaks\nTHEME GATE FAIL\n"), "{}", out(&o));
+    assert!(out(&o).ends_with("ran a11y\nTHEME GATE FAIL\n"), "{}", out(&o));
     assert_eq!(o.status.code(), Some(1));
     let o = gate(&d, &repo, &[("BAD", "gate")], &[]);
     assert!(out(&o).ends_with("THEME GATE FAIL\n"));
@@ -248,10 +278,11 @@ fn a_report_that_is_not_json_or_has_no_ok_fails_the_gate_and_the_gate_says_why()
     let report = |s: &str| repo.join(format!(".preview/theme-gate/{s}-report.json")).display().to_string();
     let o = gate(&d, &repo, &[("CUT", "leaks")], &[]);
     assert!(
-        out(&o).ends_with(&format!("ran leaks\nGATE FAIL: {}: EOF while parsing a value at line 2 column 10\nTHEME GATE FAIL\n", report("leaks"))),
+        out(&o).contains(&format!("ran leaks\nGATE FAIL: {}: EOF while parsing a value at line 2 column 10\n== a11y\n", report("leaks"))),
         "{}",
         out(&o)
     );
+    assert!(out(&o).ends_with("THEME GATE FAIL\n"));
     assert_eq!(o.status.code(), Some(1));
     let o = gate(&d, &repo, &[("NOOK", "gate")], &[]);
     assert!(out(&o).contains(&format!("ran gate\nGATE FAIL: {}: it has no \"ok\"\n== glass\n", report("gate"))), "{}", out(&o));

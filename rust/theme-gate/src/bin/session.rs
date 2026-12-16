@@ -59,6 +59,11 @@ fn main() {
             set("LD_PRELOAD", "/usr/lib64/libfaketime.so.1");
             set("FAKETIME", &format!("@{clock} x0.05"));
             set("FAKETIME_DONT_FAKE_MONOTONIC", "1");
+            // Fedora 45's GNOME Shell decodes wallpapers and encodes screenshots
+            // through glycin inside bwrap --unshare-all, where libfaketime's
+            // shared-memory semaphore (ft_sem_lock) fails and leaves 0-byte PNGs.
+            set("FAKETIME_SKIP_CMDS", "bwrap");
+            set("FAKETIME_DISABLE_SHM", "1");
         }
     }
     let scenario = std::env::current_exe()

@@ -348,21 +348,165 @@ impl Variant {
         self.p.iter().map(|(k, _)| k.as_str())
     }
 
+    /// Surfaces that host UI text, links, and focus rings (including the
+    /// lifted card color under window glass).
+    pub fn ui_surfaces(&self) -> Vec<Color> {
+        let dark = self.mode == "dark";
+        let card = self["card"];
+        let glass_card = if dark { card.mix(&self["foreground"], 0.05) } else { card.mix(&WHITE, 0.6) };
+        vec![self["window"], self["view"], card, glass_card, self["popover"], self["background_raised"]]
+    }
+
+    /// Accent color adjusted in OKLab lightness to clear 4.5:1 as standalone
+    /// text against every UI surface.
+    pub fn accent_text_color(&self) -> Color {
+        fit_contrast_all(self["accent"], &self.ui_surfaces(), 4.5, self.mode == "dark")
+    }
+
+    /// Monotonic (hover, active) accent fills that clear 4.5:1 against accent_fg.
+    pub fn accent_hover_active(&self) -> (Color, Color) {
+        accent_states(&self["accent"], &self["accent_fg"], self.mode == "dark")
+    }
+
+    /// Semantic (bg, fg, text) for a palette hue key (red, green, yellow).
+    pub fn semantic_colors(&self, key: &str) -> (Color, Color, Color) {
+        let raw = self[key];
+        let (bg, fg) = semantic_bg_fg(raw);
+        let text = fit_contrast_all(raw, &self.ui_surfaces(), 4.5, self.mode == "dark");
+        (bg, fg, text)
+    }
+
+    /// Opaque focus-ring color clearing 3.2:1 (above WCAG 1.4.11's 3:1) against
+    /// every UI surface.
+    pub fn focus_ring_color(&self) -> Color {
+        fit_contrast_all(self["accent"], &self.ui_surfaces(), 3.2, self.mode == "dark")
+    }
+
+    /// Secondary Shell text opacity (notification headers, event times,
+    /// weekday headings, subtitles), lifted from 0.75 (the headless glass
+    /// floor) until >= 4.6:1 on every UI surface including a 10% glass wash.
+    pub fn secondary_text_alpha(&self) -> f64 {
+        let mut s = self.ui_surfaces();
+        s.push(self["popover"].mix(&self["foreground"], 0.10));
+        contrast_alpha(&self["foreground"], &s, 0.75, 4.6)
+    }
+
+    /// Hint / weaker Shell text opacity (entry placeholders, calendar
+    /// weekends), lifted from 0.62 until >= 4.6:1 on every UI surface
+    /// including a 10% glass wash.
+    pub fn hint_text_alpha(&self) -> f64 {
+        let mut s = self.ui_surfaces();
+        s.push(self["popover"].mix(&self["foreground"], 0.10));
+        contrast_alpha(&self["foreground"], &s, 0.62, 4.6)
+    }
+
+    /// Text color on raised Shell controls (quick toggles, buttons) over a
+    /// 10% foreground wash on popover: stays `foreground` whenever it clears
+    /// 4.8:1 (leaving room for live glass variation), nudging lightly in OKLab
+    /// only on low-headroom themes like Solarized Dark and Everforest.
+    pub fn control_fg(&self) -> Color {
+        let wash = self["popover"].mix(&self["foreground"], 0.10);
+        fit_contrast(self["foreground"], &wash, 4.8)
+    }
+
+    /// GTK 4 `--dim-opacity` percentage, lifted from 65% until >= 4.6:1 on
+    /// every UI surface.
+    pub fn dim_opacity_pct(&self) -> i64 {
+        (contrast_alpha(&self["foreground"], &self.ui_surfaces(), 0.65, 4.6) * 100.0).round() as i64
+    }
+
+    /// Top bar active/open-menu pill fills and foreground, guaranteed >= 4.5:1
+    /// on both the solid bar and the light glass bar. Uses a translucent
+    /// accent wash when readable at a visible alpha (>= 0.22 clock hover);
+    /// falls back to a solid accent pill with accent_fg otherwise.
+    pub fn panel_active_pill(&self) -> PanelPill {
+        let dark = self.mode == "dark";
+        let fg = self["foreground"];
+        let acc = self["accent"];
+        let acc_fg = self["accent_fg"];
+        let acc_rgb = acc.rgb();
+        let panel_bgs = if dark {
+            vec![self["background_deep"]]
+        } else {
+            vec![self["background_deep"], self["background"].mix(&WHITE, 0.35)]
+        };
+        if let Some((br, bh, cr, ch)) = panel_active_alphas(&fg, &acc, &panel_bgs, 4.55) {
+            let lit_b = num::round_to(f64::min(0.14, br), 2);
+            let lit_c = num::round_to(f64::min(0.16, cr), 2);
+            let worst = panel_bgs.iter().map(|b| fg.contrast(&b.mix(&acc, ch))).fold(f64::INFINITY, f64::min);
+            PanelPill {
+                bg: format!("rgba({acc_rgb}, {br:?})"),
+                hover_bg: format!("rgba({acc_rgb}, {bh:?})"),
+                clock_bg: format!("rgba({acc_rgb}, {cr:?})"),
+                clock_hover_bg: format!("rgba({acc_rgb}, {ch:?})"),
+                lit_bg: format!("rgba({acc_rgb}, {lit_b:?})"),
+                lit_clock_bg: format!("rgba({acc_rgb}, {lit_c:?})"),
+                fg: fg.hex(),
+                worst_contrast: worst,
+            }
+        } else {
+            let (ah, _) = self.accent_hover_active();
+            let worst = acc_fg.contrast(&acc).min(acc_fg.contrast(&ah));
+            PanelPill {
+                bg: acc.hex(),
+                hover_bg: ah.hex(),
+                clock_bg: acc.hex(),
+                clock_hover_bg: ah.hex(),
+                lit_bg: acc.hex(),
+                lit_clock_bg: acc.hex(),
+                fg: acc_fg.hex(),
+                worst_contrast: worst,
+            }
+        }
+    }
+
     /// Template context: name -> '#rrggbb', name_rgb -> 'r, g, b', name_strip -> 'rrggbb'
     pub fn ctx(&self) -> HashMap<String, String> {
         let mut c: HashMap<String, String> = HashMap::new();
         let p = |k: &str| self[k];
+        let set_color = |map: &mut HashMap<String, String>, k: &str, v: Color| {
+            map.insert(k.to_string(), v.hex());
+            map.insert(format!("{k}_rgb"), v.rgb());
+            map.insert(format!("{k}_strip"), v.hex()[1..].to_string());
+        };
         for (k, v) in &self.p {
-            c.insert(k.clone(), v.hex());
-            c.insert(format!("{k}_rgb"), v.rgb());
-            c.insert(format!("{k}_strip"), v.hex()[1..].to_string());
+            set_color(&mut c, k, *v);
         }
+        // Surface-verified standalone accent/semantic text, WCAG-verified
+        // semantic fill+fg pairs, monotonic accent states, and opaque focus ring.
+        set_color(&mut c, "accent_text", self.accent_text_color());
+        let (acc_hover, acc_active) = self.accent_hover_active();
+        set_color(&mut c, "accent_hover", acc_hover);
+        set_color(&mut c, "accent_active", acc_active);
+        for (role, key) in [("destructive", "red"), ("success", "green"), ("warning", "yellow"), ("error", "red")] {
+            let (bg, fg, text) = self.semantic_colors(key);
+            set_color(&mut c, &format!("{role}_bg"), bg);
+            set_color(&mut c, &format!("{role}_fg"), fg);
+            set_color(&mut c, &format!("{role}_text"), text);
+        }
+        set_color(&mut c, "focus_ring", self.focus_ring_color());
+        set_color(&mut c, "control_fg", self.control_fg());
+        let fg_rgb = p("foreground").rgb();
+        c.insert("secondary_text".into(), format!("rgba({fg_rgb}, {:?})", self.secondary_text_alpha()));
+        c.insert("hint_text".into(), format!("rgba({fg_rgb}, {:?})", self.hint_text_alpha()));
+        c.insert("dim_opacity".into(), format!("{}%", self.dim_opacity_pct()));
+        let dark = self.mode == "dark";
+        c.insert("control_edge".into(), format!("rgba({fg_rgb}, {:?})", if dark { 0.15 } else { 0.16 }));
+        c.insert("control_edge_hover".into(), format!("rgba({fg_rgb}, {:?})", if dark { 0.24 } else { 0.26 }));
+        c.insert("sheet_edge".into(), format!("rgba({fg_rgb}, {:?})", if dark { 0.14 } else { 0.16 }));
+        let pill = self.panel_active_pill();
+        c.insert("panel_active_bg".into(), pill.bg);
+        c.insert("panel_active_hover_bg".into(), pill.hover_bg);
+        c.insert("panel_clock_active_bg".into(), pill.clock_bg);
+        c.insert("panel_clock_active_hover_bg".into(), pill.clock_hover_bg);
+        c.insert("panel_lit_active_bg".into(), pill.lit_bg);
+        c.insert("panel_lit_clock_active_bg".into(), pill.lit_clock_bg);
+        c.insert("panel_active_fg".into(), pill.fg);
         c.insert("mode".into(), self.mode.clone());
         // The glass's inner cards: a faint lift of the text color on dark, a
         // frosted white on light (the Shell sheet's .pulsar-glass block).
         // A collapsed notification group's cards behind the newest step
         // fainter with depth (second, then lower), as stock's step darker.
-        let dark = self.mode == "dark";
         if dark {
             let card = |a: f64| format!("rgba({}, {a:?})", p("foreground").rgb());
             c.insert("glass_card".into(), card(0.045));
@@ -477,13 +621,21 @@ impl Variant {
         .collect();
         let floating = ".floating-bar, .overlay-pane, switch > slider, scale > trough > slider, magnifier, \
                         editablelabel > stack > text, treeview entry";
+        let extra_solid = "banner > revealer > widget, infobar > revealer > box, \
+                           filechooser actionbar > revealer > box, bottom-sheet > sheet, \
+                           dialog-host > dialog.view sheet";
+        let sheet_edge = format!("rgba({fg_rgb}, {:?})", if dark { 0.14 } else { 0.16 });
+        let sheet_drop = if dark { "0.42" } else { "0.16" };
         if g {
             c.insert(
                 "glass_sheets".into(),
                 format!(
                     "{sheet} {{\n  background-color: {pop};\n}}\n{floating} {{\n{full}}}\n\
+                     {extra_solid} {{\n{full}}}\n\
+                     bottom-sheet > sheet {{\n  background-color: {pop};\n}}\n\
                      .floating-bar, .floating-bar:backdrop {{\n  background-color: {view};\n}}\n\
                      {alert} {{\n  background-color: {pop};\n}}\n\
+                     popover > contents {{\n  box-shadow: inset 0 0 0 1px {sheet_edge}, 0 0 0 1px rgb(0 0 0 / 5%), 0 1px 5px 1px rgb(0 0 0 / 9%), 0 2px 14px 3px rgb(0 0 0 / 5%);\n}}\n\
                      window.fullscreen {{\n{full}}}\n\
                      window.view:not(.fullscreen) {{\n  background-color: alpha({bg}, {gg});\n}}\n",
                     pop = p("popover").hex(),
@@ -497,7 +649,7 @@ impl Variant {
                     .iter()
                     .map(|sel| {
                         format!(
-                            "{sel} {{\n  background-color: transparent;\n  backdrop-filter: blur({SHEET_BLUR}px) url(\"{BACKDROP_SVG}#{}-popover\");\n}}\n",
+                            "{sel} {{\n  background-color: transparent;\n  backdrop-filter: blur({SHEET_BLUR}px) url(\"{BACKDROP_SVG}#{}-popover\");\n  box-shadow: inset 0 0 0 1px {sheet_edge}, 0 8px 28px rgba(0, 0, 6, {sheet_drop});\n}}\n",
                             self.mode
                         )
                     })
@@ -544,7 +696,7 @@ impl Variant {
         let mut card = p("card");
         if g {
             card = if dark { card.mix(&p("foreground"), 0.05) } else { card.mix(&WHITE, 0.6) };
-            let edge = if dark { format!("rgba({}, 0.09)", p("foreground").rgb()) } else { "rgba(255, 255, 255, 0.7)".into() };
+            let edge = format!("rgba({fg_rgb}, 0.12)");
             let drop = if dark { "rgba(0, 0, 6, 0.25)" } else { "rgba(0, 0, 6, 0.08)" };
             c.insert(
                 "glass_cards".into(),
@@ -975,6 +1127,17 @@ pub fn backdrop_svg(theme: &Theme) -> String {
     )
 }
 
+pub struct PanelPill {
+    pub bg: String,
+    pub hover_bg: String,
+    pub clock_bg: String,
+    pub clock_hover_bg: String,
+    pub lit_bg: String,
+    pub lit_clock_bg: String,
+    pub fg: String,
+    pub worst_contrast: f64,
+}
+
 pub fn sheet_glass_blocks(theme: &Theme, vm: &str) -> Result<String> {
     let modes: Vec<&str> = if vm == "both" && theme.both() {
         vec!["light", "dark"]
@@ -994,6 +1157,157 @@ pub fn sheet_glass_blocks(theme: &Theme, vm: &str) -> Result<String> {
     Ok(out)
 }
 
+/// Live High Contrast yield for GTK 4: placed after the scheme and sheet-glass
+/// blocks so toggling High Contrast restores stock libadwaita High Contrast
+/// colors, borders, dim opacity, and opaque surfaces on already-open windows
+/// without requiring an app restart.
+pub fn high_contrast_block(glass: bool, glow: bool) -> String {
+    let mut extra = String::new();
+    if glass {
+        extra.push_str(
+            "  window.fullscreen,\n\
+             \x20 .floating-bar, .overlay-pane, switch > slider, scale > trough > slider, magnifier,\n\
+             \x20 editablelabel > stack > text, treeview entry,\n\
+             \x20 banner > revealer > widget, infobar > revealer > box,\n\
+             \x20 filechooser actionbar > revealer > box, bottom-sheet > sheet,\n\
+             \x20 dialog-host > dialog.view sheet {\n\
+             \x20   --window-bg-color: @window_bg_color;\n\
+             \x20   --view-bg-color: @view_bg_color;\n\
+             \x20   --headerbar-bg-color: @headerbar_bg_color;\n\
+             \x20   --headerbar-backdrop-color: @headerbar_backdrop_color;\n\
+             \x20   --sidebar-bg-color: @sidebar_bg_color;\n\
+             \x20   --sidebar-backdrop-color: @sidebar_backdrop_color;\n\
+             \x20 }\n\
+             \x20 bottom-sheet > sheet {\n\
+             \x20   background-color: var(--dialog-bg-color);\n\
+             \x20 }\n\
+             \x20 window.view:not(.fullscreen),\n\
+             \x20 .floating-bar, .floating-bar:backdrop {\n\
+             \x20   background-color: var(--view-bg-color);\n\
+             \x20 }\n\
+             \x20 .card, .boxed-list, .boxed-list-separate > row {\n\
+             \x20   box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor var(--border-opacity), transparent);\n\
+             \x20 }\n\
+             \x20 popover > contents {\n\
+             \x20   box-shadow: 0 0 0 1px color-mix(in srgb, currentColor var(--border-opacity), transparent), 0 1px 5px 1px rgb(0 0 0 / 9%), 0 2px 14px 3px rgb(0 0 0 / 5%);\n\
+             \x20 }\n\
+             \x20 dialog-host > dialog floating-sheet > sheet,\n\
+             \x20 dialog-host > dialog bottom-sheet > sheet,\n\
+             \x20 dialog-host > dialog.alert sheet {\n\
+             \x20   background-color: var(--dialog-bg-color);\n\
+             \x20   backdrop-filter: none;\n\
+             \x20   box-shadow: 0 0 14px 2px rgb(0 0 6 / 3%), 0 0 5px 2px rgb(0 0 6 / 10%), 0 0 0 1px rgb(0 0 0 / 80%);\n\
+             \x20 }\n\
+             \x20 toast {\n\
+             \x20   backdrop-filter: none;\n\
+             \x20   box-shadow: 0 0 0 1px color-mix(in srgb, currentColor var(--border-opacity), transparent);\n\
+             \x20 }\n",
+        );
+    }
+    if glow {
+        extra.push_str(
+            "  check:checked:not(:disabled),\n\
+             \x20 check:indeterminate:not(:disabled),\n\
+             \x20 radio:checked:not(:disabled),\n\
+             \x20 radio:indeterminate:not(:disabled),\n\
+             \x20 switch:checked:not(:disabled),\n\
+             \x20 button.suggested-action:not(:disabled),\n\
+             \x20 scale:not(:disabled) > trough > highlight,\n\
+             \x20 progressbar:not(:disabled) > trough > progress {\n\
+             \x20   box-shadow: none;\n\
+             \x20 }\n",
+        );
+    }
+    format!(
+        "/* High contrast: yield live to libadwaita's stock high-contrast tokens and borders. */\n\
+         @media (prefers-contrast: more) {{\n\
+         \x20 :root {{\n\
+         \x20   --accent-bg-color: @accent_bg_color;\n\
+         \x20   --accent-fg-color: @accent_fg_color;\n\
+         \x20   --accent-color: oklab(from var(--accent-bg-color) var(--standalone-color-oklab));\n\
+         \x20   --destructive-bg-color: @destructive_bg_color;\n\
+         \x20   --destructive-fg-color: @destructive_fg_color;\n\
+         \x20   --destructive-color: oklab(from var(--destructive-bg-color) var(--standalone-color-oklab));\n\
+         \x20   --success-bg-color: @success_bg_color;\n\
+         \x20   --success-fg-color: @success_fg_color;\n\
+         \x20   --success-color: oklab(from var(--success-bg-color) var(--standalone-color-oklab));\n\
+         \x20   --warning-bg-color: @warning_bg_color;\n\
+         \x20   --warning-fg-color: @warning_fg_color;\n\
+         \x20   --warning-color: oklab(from var(--warning-bg-color) var(--standalone-color-oklab));\n\
+         \x20   --error-bg-color: @error_bg_color;\n\
+         \x20   --error-fg-color: @error_fg_color;\n\
+         \x20   --error-color: oklab(from var(--error-bg-color) var(--standalone-color-oklab));\n\
+         \x20   --window-bg-color: @window_bg_color;\n\
+         \x20   --window-fg-color: @window_fg_color;\n\
+         \x20   --view-bg-color: @view_bg_color;\n\
+         \x20   --view-fg-color: @view_fg_color;\n\
+         \x20   --headerbar-bg-color: @headerbar_bg_color;\n\
+         \x20   --headerbar-fg-color: @headerbar_fg_color;\n\
+         \x20   --headerbar-backdrop-color: @headerbar_backdrop_color;\n\
+         \x20   --sidebar-bg-color: @sidebar_bg_color;\n\
+         \x20   --sidebar-fg-color: @sidebar_fg_color;\n\
+         \x20   --sidebar-backdrop-color: @sidebar_backdrop_color;\n\
+         \x20   --secondary-sidebar-bg-color: @secondary_sidebar_bg_color;\n\
+         \x20   --secondary-sidebar-fg-color: @secondary_sidebar_fg_color;\n\
+         \x20   --secondary-sidebar-backdrop-color: @secondary_sidebar_backdrop_color;\n\
+         \x20   --card-bg-color: @card_bg_color;\n\
+         \x20   --card-fg-color: @card_fg_color;\n\
+         \x20   --thumbnail-bg-color: @thumbnail_bg_color;\n\
+         \x20   --thumbnail-fg-color: @thumbnail_fg_color;\n\
+         \x20   --dialog-bg-color: @dialog_bg_color;\n\
+         \x20   --dialog-fg-color: @dialog_fg_color;\n\
+         \x20   --popover-bg-color: @popover_bg_color;\n\
+         \x20   --popover-fg-color: @popover_fg_color;\n\
+         \x20   --overview-bg-color: #f3f3f5;\n\
+         \x20   --overview-fg-color: rgb(0 0 6 / 80%);\n\
+         \x20   --active-toggle-bg-color: #ffffff;\n\
+         \x20   --active-toggle-fg-color: rgb(0 0 6 / 80%);\n\
+         \x20   --dim-opacity: 90%;\n\
+         \x20 }}\n\
+         \x20 toast {{ background-color: #505053; color: white; }}\n\
+         \x20 switch:checked > slider,\n\
+         \x20 switch:checked:hover > slider,\n\
+         \x20 switch:checked:active > slider {{ background-color: white; }}\n\
+         \x20 :focus:focus-visible {{ outline-color: color-mix(in srgb, var(--accent-color) 80%, transparent); }}\n\
+         \x20 spinbutton:focus-within, entry:focus-within {{ outline-color: color-mix(in srgb, var(--accent-color) 80%, transparent); }}\n\
+         \x20 button.destructive-action:focus:focus-visible {{ outline-color: color-mix(in srgb, var(--destructive-color) 80%, transparent); }}\n\
+         \x20 button.text-button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),\n\
+         \x20 button.image-text-button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),\n\
+         \x20 button.raised:not(.suggested-action):not(.destructive-action):not(.osd):not(.card),\n\
+         \x20 button.pill:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd),\n\
+         \x20 dropdown > button:not(.flat),\n\
+         \x20 button.destructive-action:not(.flat),\n\
+         \x20 button.destructive-action:not(.flat):hover,\n\
+         \x20 entry:not(.flat), spinbutton:not(.flat), scale > trough, progressbar > trough {{\n\
+         \x20   box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor var(--border-opacity), transparent);\n\
+         \x20 }}\n\
+         \x20 switch:not(:checked), switch:not(:checked):hover {{ box-shadow: none; }}\n\
+         \x20 headerbar button.text-button:not(.raised):not(.suggested-action):not(.destructive-action):hover,\n\
+         \x20 headerbar button.image-text-button:not(.raised):not(.suggested-action):not(.destructive-action):hover,\n\
+         \x20 headerbar dropdown > button:not(.raised):hover,\n\
+         \x20 actionbar button.text-button:not(.raised):not(.suggested-action):not(.destructive-action):hover,\n\
+         \x20 actionbar button.image-text-button:not(.raised):not(.suggested-action):not(.destructive-action):hover,\n\
+         \x20 searchbar button.text-button:not(.raised):not(.suggested-action):not(.destructive-action):hover,\n\
+         \x20 searchbar button.image-text-button:not(.raised):not(.suggested-action):not(.destructive-action):hover,\n\
+         \x20 .toolbar button.text-button:not(.raised):not(.suggested-action):not(.destructive-action):hover,\n\
+         \x20 .toolbar button.image-text-button:not(.raised):not(.suggested-action):not(.destructive-action):hover,\n\
+         \x20 popover button.text-button:not(.raised):not(.suggested-action):not(.destructive-action):hover,\n\
+         \x20 popover button.image-text-button:not(.raised):not(.suggested-action):not(.destructive-action):hover {{\n\
+         \x20   box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor var(--border-opacity), transparent);\n\
+         \x20 }}\n\
+         {extra}\
+         }}\n\
+         @media (prefers-contrast: more) and (prefers-color-scheme: dark) {{\n\
+         \x20 :root {{\n\
+         \x20   --overview-bg-color: #28282c;\n\
+         \x20   --overview-fg-color: #ffffff;\n\
+         \x20   --active-toggle-bg-color: rgb(255 255 255 / 20%);\n\
+         \x20   --active-toggle-fg-color: #ffffff;\n\
+         \x20 }}\n\
+         }}\n"
+    )
+}
+
 // --------------------------------------------------------------- audit ----
 
 pub struct Check {
@@ -1006,6 +1320,12 @@ pub struct Check {
 pub fn audit_variant(v: &Variant) -> Vec<Check> {
     let c = |a: &str, b: &str| v[a].contrast(&v[b]);
     let ck = |label: &str, got: f64, floor: f64, target: f64| Check { label: label.into(), got, floor, target };
+    let surfaces = v.ui_surfaces();
+    let min_on = |col: Color| surfaces.iter().map(|s| col.contrast(s)).fold(f64::INFINITY, f64::min);
+    let min_alpha = |alpha: f64| surfaces.iter().map(|s| s.mix(&v["foreground"], alpha).contrast(s)).fold(f64::INFINITY, f64::min);
+    let accent_text = v.accent_text_color();
+    let (acc_hover, acc_active) = v.accent_hover_active();
+    let pill = v.panel_active_pill();
     let mut checks = vec![
         ck("body text on window", c("foreground", "window"), 4.5, 7.0),
         ck("body text on view", c("foreground", "view"), 4.5, 7.0),
@@ -1013,12 +1333,27 @@ pub fn audit_variant(v: &Variant) -> Vec<Check> {
         ck("body text on popover", c("foreground", "popover"), 4.5, 7.0),
         ck("top bar text", c("foreground", "background_deep"), 4.5, 7.0),
         ck("text on selection", c("foreground", "selection"), 4.5, 4.5),
-        ck("accent as text on window", c("accent_text", "window"), 4.5, 4.5),
+        ck("accent as text on window", accent_text.contrast(&v["window"]), 4.5, 4.5),
+        ck("accent as text on surfaces", min_on(accent_text), 4.5, 4.5),
         ck("label on accent (toggles, buttons)", c("accent_fg", "accent"), 4.5, 4.5),
+        ck("label on accent hover", v["accent_fg"].contrast(&acc_hover), 4.5, 4.5),
+        ck("label on accent active", v["accent_fg"].contrast(&acc_active), 4.5, 4.5),
         ck("accent toggle vs quick-settings card", c("accent", "popover"), 3.0, 3.0),
+        ck("switch handle on checked track", c("accent_fg", "accent"), 3.0, 3.0),
+        ck("focus ring on surfaces", min_on(v.focus_ring_color()), 3.0, 3.0),
+        ck("focus ring on accent control", c("accent_fg", "accent"), 3.0, 3.0),
+        ck("secondary text on surfaces", min_alpha(v.secondary_text_alpha()), 4.5, 4.5),
+        ck("hint text on surfaces", min_alpha(v.hint_text_alpha()), 4.5, 4.5),
+        ck("dimmed text on surfaces", min_alpha(v.dim_opacity_pct() as f64 / 100.0), 4.5, 4.5),
+        ck("top bar active pill", pill.worst_contrast, 4.5, 4.5),
         ck("dim text", c("foreground_dim", "background"), 4.5, 4.5),
         ck("comments / muted", c("muted", "background"), 3.0, 3.0),
     ];
+    for (role, key) in [("destructive", "red"), ("success", "green"), ("warning", "yellow"), ("error", "red")] {
+        let (bg, fg, text) = v.semantic_colors(key);
+        checks.push(ck(&format!("{role} label on fill"), fg.contrast(&bg), 4.5, 4.5));
+        checks.push(ck(&format!("{role} text on surfaces"), min_on(text), 4.5, 4.5));
+    }
     for k in ["red", "orange", "yellow", "green", "cyan", "blue", "magenta"] {
         checks.push(ck(&format!("syntax + ANSI {k}"), c(k, "background"), 4.5, 4.5));
     }

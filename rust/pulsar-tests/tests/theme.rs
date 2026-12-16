@@ -504,6 +504,24 @@ fn the_extensions_effects_its_schema_every_key_on_by_default_and_every_screen_th
 }
 
 #[test]
+fn pulsar_gtk_apps_with_custom_transitions_respect_reduced_motion() {
+    setup();
+    let r = repo();
+    for rel in [
+        "rust/pulsar-agents/src/logic.rs",
+        "rust/pulsar-menu/src/lib.rs",
+        "rust/pulsar-theme-cards/src/lib.rs",
+        "rust/pulsar-welcome/src/ui.rs",
+        "rust/pulsar-installer/src/app.rs",
+    ] {
+        let p = r.join(rel);
+        assert!(has_f(&p, "@media (prefers-reduced-motion: reduce)"), "{rel} missing reduced-motion rule");
+        assert!(has_f(&p, "transition: none;"), "{rel} missing transition: none");
+    }
+    assert!(has_f(&r.join("rust/pulsar-agents/src/logic.rs"), "animation-name: none;"));
+}
+
+#[test]
 fn every_themes_wallpapers_are_named_jxl_or_are_brand_files() {
     setup();
     let themes = repo().join("system_files/usr/share/pulsar/themes");
@@ -2772,6 +2790,304 @@ assert.ok(hooked.includes('open'));
 assert.ok(hooked.includes('showLabel'));
 assert.ok(!hooked.includes('_initDialog'));
 g.destroy();
+console.log('ok');
+"#,
+        );
+    }
+
+    // bats test_tags=node
+    #[test]
+    fn theme_extension_unloads_custom_sheets_in_high_contrast_and_reloads_when_turned_off() {
+        setup();
+        shell_js(
+            "theme_extension_unloads_custom_sheets_in",
+            r#"const {load, fake, provide, fakeLoop, Signals} = await import(process.env.HARNESS);
+const {default: assert} = await import('node:assert/strict');
+provide('glass', {
+    Glass: class { static release() {} destroy() {} },
+    LockGlass: class { static stopReleased() {} release() {} destroy() {} },
+});
+const loop = fakeLoop();
+provide('GLib', fake('GLib', {
+    ...loop,
+    PRIORITY_DEFAULT: 0,
+    SOURCE_REMOVE: false,
+    FileTest: {EXISTS: 1},
+    get_user_state_dir: () => '/state',
+    get_user_runtime_dir: () => '/run',
+    build_filenamev: parts => parts.join('/'),
+    path_get_dirname: p => p.slice(0, p.lastIndexOf('/')),
+    mkdir_with_parents: () => 0,
+    file_test: p => p === '/state/pulsar-theme/shell/gnome-shell-dark.css',
+    file_get_contents: () => { throw new Error('missing'); },
+}));
+const a11y = Object.assign(new Signals(), {hc: false, get_boolean(k) { return k === 'high-contrast' ? this.hc : false; }});
+const iface = Object.assign(new Signals(), {get_string: () => 'prefer-dark'});
+const bg = Object.assign(new Signals(), {get_string: () => 'none'});
+provide('Gio', fake('Gio', {
+    FileMonitorFlags: {WATCH_MOVES: 0},
+    File: {
+        new_for_path: p => ({
+            get_path: () => p,
+            monitor_directory: () => Object.assign(new Signals(), {set_rate_limit() {}, cancel() {}}),
+        }),
+    },
+    Settings: class {
+        constructor({schema_id}) {
+            if (schema_id === 'org.gnome.desktop.a11y.interface') return a11y;
+            if (schema_id === 'org.gnome.desktop.interface') return iface;
+            if (schema_id === 'org.gnome.desktop.background') return bg;
+            return fake(schema_id);
+        }
+    },
+}));
+const makeTheme = () => {
+    const sheets = [];
+    return {
+        sheets,
+        get_custom_stylesheets: () => [...sheets],
+        load_stylesheet(f) { sheets.push(f); },
+        unload_stylesheet(f) { const i = sheets.indexOf(f); if (i >= 0) sheets.splice(i, 1); },
+    };
+};
+let curTheme = makeTheme();
+const themeCtx = Object.assign(new Signals(), {get_theme: () => curTheme});
+provide('St', fake('St', {ThemeContext: {get_for_stage: () => themeCtx}}));
+provide('extensionUtils', {ExtensionState: {ACTIVE: 1, DEACTIVATING: 7}});
+provide('main', fake('main', {
+    extensionManager: {lookup: () => ({state: 7})},
+    sessionMode: Object.assign(new Signals(), {isLocked: false}),
+}));
+provide('extension', {
+    Extension: class { get uuid() { return 'pulsar-theme@arclight.digital'; } getSettings() { return fake('settings'); } },
+    InjectionManager: class { clear() {} },
+});
+globalThis.global = {stage: fake('stage')};
+const {default: Theme} = await load(`${process.env.EXT}/extension.js`);
+const ext = new Theme();
+ext.enable();
+assert.deepEqual(curTheme.sheets.map(f => f.get_path()), ['/state/pulsar-theme/shell/gnome-shell-dark.css']);
+
+// High Contrast turns on: Shell swaps St.Theme (carrying over custom sheets)
+// and toggles high-contrast; custom sheet must stay unloaded.
+const hcTheme = makeTheme();
+hcTheme.load_stylesheet(curTheme.sheets[0]);
+curTheme = hcTheme;
+a11y.hc = true;
+themeCtx.emit('changed');
+assert.deepEqual(curTheme.sheets, []);
+a11y.emit('changed::high-contrast');
+assert.deepEqual(curTheme.sheets, []);
+
+// High Contrast turns off: custom sheet reloads cleanly.
+a11y.hc = false;
+a11y.emit('changed::high-contrast');
+assert.deepEqual(curTheme.sheets.map(f => f.get_path()), ['/state/pulsar-theme/shell/gnome-shell-dark.css']);
+
+ext.disable();
+assert.equal(a11y.handlers('changed::high-contrast'), 0);
+console.log('ok');
+"#,
+        );
+    }
+
+    // bats test_tags=node
+    #[test]
+    fn glass_palette_bounds_keep_dark_and_light_surfaces_at_aa_contrast() {
+        setup();
+        shell_js(
+            "glass_palette_bounds_keep_dark_and_light",
+            r#"const {load} = await import(process.env.HARNESS);
+const {default: assert} = await import('node:assert/strict');
+const {paletteFor} = await load(`${process.env.EXT}/glass.js`);
+const lin = u => u <= 0.04045 ? u / 12.92 : ((u + 0.055) / 1.055) ** 2.4;
+const gam = u => u <= 0.0031308 ? u * 12.92 : 1.055 * Math.max(u, 0) ** (1 / 2.4) - 0.055;
+const wcagY = c => 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]);
+const cr = (a, b) => {
+    const ya = wcagY(a), yb = wcagY(b);
+    return (Math.max(ya, yb) + 0.05) / (Math.min(ya, yb) + 0.05);
+};
+const fromLab = c => {
+    let l = c[0] + 0.3963377774 * c[1] + 0.2158037573 * c[2];
+    let m = c[0] - 0.1055613458 * c[1] - 0.0638541728 * c[2];
+    let s = c[0] - 0.0894841775 * c[1] - 1.2914855480 * c[2];
+    l = l * l * l; m = m * m * m; s = s * s * s;
+    return [
+        4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+        -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+        -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s,
+    ].map(v => gam(Math.min(Math.max(v, 0), 1)));
+};
+const hex = h => [0, 2, 4].map(i => parseInt(h.slice(1 + i, 3 + i), 16) / 255);
+
+// Dark themes cap lightness above; light themes floor lightness below.
+const cases = [
+    ['pulsar-dark', hex('#181b2e'), hex('#e9edf7'), hex('#3ecbff'), false, hex('#0b0e1a')],
+    ['solarized-dark', hex('#073642'), hex('#93a1a1'), hex('#268bd2'), false, hex('#002b36')],
+    ['everforest-light', hex('#fdf6e3'), hex('#5c6a72'), hex('#819400'), true, hex('#efebd4')],
+    ['pulsar-light', hex('#f7f8fd'), hex('#241f3d'), hex('#0a7ec2'), true, hex('#e8ecf7')],
+];
+for (const [name, surf, fg, acc, lt, deep] of cases) {
+    const p = paletteFor(surf, fg, acc, lt, deep);
+    assert.ok(Array.isArray(p.bounds) && p.bounds.length === 2, name);
+    if (!lt) {
+        assert.equal(p.bounds[0], 0, `${name} dark minL`);
+        assert.ok(p.bounds[1] >= p.surf[0] - 1e-6 && p.bounds[1] < 1, `${name} dark maxL`);
+        const worst = fromLab([p.bounds[1], p.glow[1] * 0.34, p.glow[2] * 0.34]);
+        assert.ok(cr(worst, fg) >= 4.5, `${name} dark clamped CR=${cr(worst, fg)}`);
+    } else {
+        assert.equal(p.bounds[1], 1, `${name} light maxL`);
+        assert.ok(p.bounds[0] <= p.surf[0] + 1e-6 && p.bounds[0] > 0, `${name} light minL`);
+        const worst = fromLab([p.bounds[0], p.glow[1] * 0.34, p.glow[2] * 0.34]);
+        assert.ok(cr(worst, fg) >= 4.5, `${name} light clamped CR=${cr(worst, fg)}`);
+    }
+};
+console.log('ok');
+"#,
+        );
+    }
+
+    // bats test_tags=node
+    #[test]
+    fn glass_respects_reduced_motion_and_draws_dual_tone_focus_brackets() {
+        setup();
+        shell_js(
+            "glass_respects_reduced_motion_and_draws_",
+            r#"const {load, fake, provide, FakeActor, Signals} = await import(process.env.HARNESS);
+const {default: assert} = await import('node:assert/strict');
+const a11y = Object.assign(new Signals(), {get_boolean: () => false});
+const iface = Object.assign(new Signals(), {anim: false, get_boolean(k) { return k === 'enable-animations' ? this.anim : true; }});
+provide('Gio', fake('Gio', {
+    BusType: {SESSION: 2, SYSTEM: 1},
+    DBusProxyFlags: {DO_NOT_AUTO_START: 2},
+    DBusProxy: {new_for_bus() {}},
+    Settings: class {
+        constructor({schema_id}) {
+            if (schema_id === 'org.gnome.desktop.a11y.interface') return a11y;
+            if (schema_id === 'org.gnome.desktop.interface') return iface;
+            return fake(schema_id);
+        }
+    },
+}));
+class StWidget extends FakeActor {}
+class StButton extends StWidget {}
+class StEntry extends StWidget {}
+const StDrawingArea = class extends StWidget {
+    constructor(opts) {
+        super(opts);
+        this.eased = [];
+        this.transitionsRemoved = 0;
+    }
+    set(props) { Object.assign(this, props); }
+    show() { this.visible = true; }
+    hide() { this.visible = false; }
+    remove_all_transitions() { this.transitionsRemoved++; }
+    ease(opts) { this.eased.push(opts); }
+};
+provide('St', fake('St', {
+    Widget: StWidget,
+    Button: StButton,
+    Entry: StEntry,
+    DrawingArea: StDrawingArea,
+    ThemeContext: {get_for_stage: () => ({scale_factor: 1})},
+}));
+const uiGroup = new FakeActor();
+uiGroup.contains = a => uiGroup.get_children().includes(a);
+uiGroup.set_child_above_sibling = () => {};
+const stage = Object.assign(new Signals(), {key_focus: null, context: fake('context')});
+const backend = new Signals();
+provide('main', fake('main', {
+    sessionMode: Object.assign(new Signals(), {isLocked: false, isGreeter: false, currentMode: 'user'}),
+    overview: Object.assign(new Signals(), {visible: false, dash: null}),
+    layoutManager: Object.assign(new Signals(), {uiGroup, panelBox: new Signals(), modalDialogGroup: new FakeActor(), monitors: []}),
+    panel: Object.assign(new Signals(), {statusArea: {}, get_theme_node: () => fake('node')}),
+    messageTray: {getSources: () => []},
+}));
+globalThis.global = {
+    stage,
+    backend,
+    display: new Signals(),
+    workspace_manager: new Signals(),
+    compositor: {get_laters: () => ({add: () => 1, remove: () => {}})},
+    get_window_actors: () => [],
+};
+const {Glass} = await load(`${process.env.EXT}/glass.js`);
+const svals = {'glass': false, 'window-glass': false, 'lighting': true, 'power-on': true,
+    'glow': false, 'focus-brackets': true, 'glass-off-gaming': false, 'glass-off-power-saver': false};
+const settings = Object.assign(new Signals(), {get_boolean: k => !!svals[k], get_double: () => 0.5});
+const injections = {overrideMethod() {}, clear() {}};
+const g = new Glass(settings, injections);
+
+// Reduced motion disables power-on and FocusBrackets easing.
+assert.equal(g.animations, false);
+assert.equal(g.powerOn, false);
+assert.equal(iface.handlers('changed::enable-animations'), 1);
+
+const br = g._brackets;
+assert.ok(br, 'FocusBrackets created');
+br._keyboard = true;
+
+const mk = (Ctor, cls) => {
+    const w = new Ctor();
+    if (cls) w.add_style_class_name(cls);
+    w.mapped = true;
+    w.can_focus = true;
+    w.get_stage = () => stage;
+    w.get_paint_opacity = () => 255;
+    w.has_style_pseudo_class = p => p === 'focus';
+    w.get_transformed_position = () => [100, 50];
+    w.get_transformed_size = () => [120, 36];
+    uiGroup.add_child(w);
+    return w;
+};
+for (const cls of ['popup-menu-item', 'slider', 'slider-bin', 'toggle-switch', 'check-box', 'item-box'])
+    assert.equal(br._wanted(mk(StWidget, cls)), true, `brackets want .${cls}`);
+assert.equal(br._wanted(mk(StButton, null)), true, 'brackets want St.Button');
+assert.equal(br._wanted(mk(StEntry, null)), false, 'brackets skip St.Entry');
+
+// With animations off, show + move + hide snap without calling ease().
+const slider = mk(StWidget, 'slider-bin');
+stage.key_focus = slider;
+br._update();
+assert.equal(br._area.visible, true);
+assert.equal(br._area.opacity, 255);
+assert.equal(br._area.eased.length, 0);
+assert.deepEqual([br._area.x, br._area.y, br._area.width, br._area.height], [95, 45, 130, 46]);
+stage.key_focus = null;
+br._update();
+assert.equal(br._area.visible, false);
+assert.equal(br._area.eased.length, 0);
+
+// Dual-tone _draw: wider dark ink casing first, accent stroke second.
+const ops = [];
+const cr = {
+    setSourceRGBA(...a) { ops.push(['rgba', ...a]); },
+    setLineWidth(w) { ops.push(['lw', w]); },
+    moveTo() {}, lineTo() {},
+    stroke() { ops.push(['stroke']); },
+    $dispose() {},
+};
+br._draw({
+    get_context: () => cr,
+    get_surface_size: () => [130, 46],
+    get_theme_node: () => ({get_foreground_color: () => ({red: 62, green: 203, blue: 255})}),
+});
+const widths = ops.filter(o => o[0] === 'lw').map(o => o[1]);
+const strokes = ops.filter(o => o[0] === 'stroke').length;
+const rgbas = ops.filter(o => o[0] === 'rgba');
+assert.deepEqual(widths, [4, 2]);
+assert.equal(strokes, 2);
+assert.ok(rgbas[0][1] < 0.1 && rgbas[0][4] > 0.8, 'bright focus ring gets dark ink casing');
+assert.ok(rgbas[1][3] > 0.9, 'accent stroke drawn on top');
+
+// Enabling animations re-enables powerOn.
+iface.anim = true;
+iface.emit('changed::enable-animations');
+assert.equal(g.animations, true);
+assert.equal(g.powerOn, true);
+
+g.destroy();
+assert.equal(iface.handlers('changed::enable-animations'), 0);
 console.log('ok');
 "#,
         );

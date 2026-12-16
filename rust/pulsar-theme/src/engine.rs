@@ -17,6 +17,7 @@ use std::os::unix::ffi::OsStrExt;
 pub const EXT_UUID: &str = "pulsar-theme@arclight.digital";
 const ONE_MODE: &str = "one-mode.json";
 const GLASS_MARK: &str = "pulsar window-glass: ";
+const GTK3_HC_MARK: &str = "/* High contrast active: Pulsar GTK 3 overrides suspended. */";
 const BRAND_WALLPAPER: [&str; 2] =
     ["/usr/share/backgrounds/pulsar/pulsar-nebula-dark.jxl", "/usr/share/backgrounds/pulsar/pulsar-nebula-light.jxl"];
 
@@ -1046,6 +1047,19 @@ fn window_glass_written() -> Option<bool> {
     Some(t[i + GLASS_MARK.len()..].starts_with("on"))
 }
 
+/// Whether gtk3's managed block was last written suspended for High Contrast
+fn gtk3_hc_written() -> Option<bool> {
+    let t = sys::read_text_lossy(&sys::config().join("gtk-3.0").join("gtk.css"), false).ok()?;
+    if !t.contains(text::MARK_BEGIN) {
+        return None;
+    }
+    Some(t.contains(GTK3_HC_MARK))
+}
+
+fn high_contrast() -> Result<bool> {
+    Ok(gsettings_get("org.gnome.desktop.a11y.interface", "high-contrast", None)?.as_deref() == Some("true"))
+}
+
 fn ext_turned_off() -> Result<bool> {
     Ok(parse_gv_list(gsettings_get("org.gnome.shell", "disabled-extensions", None)?.as_deref()).contains(&EXT_UUID.to_string()))
 }
@@ -1146,7 +1160,7 @@ fn glow_on() -> Result<bool> {
     if gsettings_get(sid, "glow", None)?.as_deref() != Some("true") {
         return Ok(false);
     }
-    if gsettings_get("org.gnome.desktop.a11y.interface", "high-contrast", None)?.as_deref() == Some("true") {
+    if high_contrast()? {
         return Ok(false);
     }
     if gsettings_get("org.gnome.shell", "disable-user-extensions", None)?.as_deref() == Some("true") {
@@ -1168,7 +1182,7 @@ fn window_glass() -> Result<bool> {
     if gsettings_get(sid, "glass", None)?.as_deref() != Some("true") || gsettings_get(sid, "window-glass", None)?.as_deref() != Some("true") {
         return Ok(false);
     }
-    if gsettings_get("org.gnome.desktop.a11y.interface", "high-contrast", None)?.as_deref() == Some("true") {
+    if high_contrast()? {
         return Ok(false);
     }
     if gsettings_get("org.gnome.shell", "disable-user-extensions", None)?.as_deref() == Some("true") {
@@ -1330,11 +1344,12 @@ fn apply_gtk4(tx: &mut Transaction, theme: &mut Theme, vm: &str) -> Result<()> {
         Some(m) => format!("@media (prefers-color-scheme: {m}) {{\n{body}}}\n"),
     };
     let block = format!(
-        "/* {} */\n/* {GLASS_MARK}{} */\n{}{}",
+        "/* {} */\n/* {GLASS_MARK}{} */\n{}{}{}",
         css_comment(&theme.name),
         if glass { "on" } else { "off" },
         theme::variant_blocks(theme, vm, "gtk4.css", &wrap)?,
-        theme::sheet_glass_blocks(theme, vm)?
+        theme::sheet_glass_blocks(theme, vm)?,
+        theme::high_contrast_block(glass, glow),
     );
     let dir = sys::config().join("gtk-4.0");
     if glass {
@@ -1350,6 +1365,18 @@ fn apply_gtk4(tx: &mut Transaction, theme: &mut Theme, vm: &str) -> Result<()> {
 /// NOW. A later Dark Style flip is caught by the Shell extension, which
 /// runs follow-scheme to redo just this target.
 fn apply_gtk3(tx: &mut Transaction, theme: &mut Theme, vm: &str) -> Result<()> {
+    if high_contrast()? {
+        // High Contrast: suspend Pulsar's GTK 3 color overrides inside the
+        // managed block and leave gtk-theme alone so GTK 3 stays on its
+        // HighContrast theme. Turning High Contrast off invokes window-glass,
+        // which restores the themed block and adw-gtk3.
+        let p = sys::config().join("gtk-3.0").join("gtk.css");
+        if let Some(old) = sys::uread(&p)? {
+            let m = text::managed(&old, &format!("{GTK3_HC_MARK}\n"));
+            tx.edit(&p, &m, undo("block"));
+        }
+        return Ok(());
+    }
     let mode = if vm == "both" { if theme.both() { current_scheme()? } else { theme.prefer.clone() } } else { vm.to_string() };
     let mode = if theme.has(&mode) { mode } else { theme.prefer.clone() };
     let glow = glow_on()?;
@@ -2523,7 +2550,10 @@ pub fn cmd_window_glass(if_stale: bool) -> Result<()> {
             sys::atomic_write(&sys::state().join("current.json"), json::indented(&Value::Object(st), 1).as_bytes())?;
             return Ok(());
         }
-        if !targets.contains(&"gtk4".to_string()) || window_glass_written() == Some(window_glass()?) {
+        let gtk4_stale = targets.contains(&"gtk4".to_string()) && window_glass_written() != Some(window_glass()?);
+        let hc = high_contrast()?;
+        let gtk3_stale = targets.contains(&"gtk3".to_string()) && gtk3_hc_written().is_some_and(|w| w != hc);
+        if !gtk4_stale && !gtk3_stale {
             return Ok(());
         }
     }

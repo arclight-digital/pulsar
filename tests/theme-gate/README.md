@@ -102,6 +102,16 @@ pixels, and blur and light would move every one); `glass` turns them on.
   panel's hairline) and a bracketed dash icon, the pick must reach that
   actor. The light over the dash came first, so nothing dragged onto the
   dash reached it and the favorites could not be reordered.
+- `a11y`: accessibility checks on the live desktop. Toggles High Contrast
+  (`org.gnome.desktop.a11y.interface/high-contrast`) on and off to verify the
+  extension unloads custom Shell sheets, removes `pulsar-glass`/`pulsar-lit`/
+  `pulsar-glow`, yields GTK 4 and GTK 3 styling, and restores everything when
+  switched back off. Measures real pixel WCAG contrast (4.5:1 normal text,
+  3.0:1 large text and icons) across Quick Settings and the Date Menu on lit
+  glass for `pulsar`, `everforest`, and `solarized` (or named themes). Toggles
+  `enable-animations` off to verify `Glass.powerOn` turns off, power-on traces
+  snap to 1, and `FocusBrackets` covers toggles and sliders without easing.
+  `a11y-report.json` lands in `GATE_OUT`.
 - `leaks`: stock showing through, found by what does not move. Every
   visible Shell widget on eleven surfaces (the desktop menu, the date menu,
   quick settings and a submenu, the app grid and an icon's menu, the run

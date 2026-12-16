@@ -49,6 +49,9 @@ flowboxchild.pt-child:selected .pt-card { box-shadow: 0 0 0 3px var(--accent-bg-
 .pt-meta { font-size: 0.86em; }
 .pt-chip { padding: 1px 8px; border-radius: 999px; font-size: 0.78em; font-weight: 700; }
 .pt-busy { border-radius: 16px; background: rgba(0,0,0,.45); }
+@media (prefers-reduced-motion: reduce) {
+    .pt-card, .pt-wall { transition: none; }
+}
 ";
 
 thread_local! {
