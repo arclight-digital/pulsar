@@ -1370,6 +1370,7 @@ fn phase2_control_hairlines_glass_sheet_rims_and_overlay_solid_resets_are_emitte
     // Shell sheet: raised control hairlines, switch track, slider trough, and sheet_edge on glass cards
     let dark_shell = e.read(&e.state.join("shell/gnome-shell-dark.css"));
     assert!(dark_shell.contains(".quick-toggle, .quick-toggle-has-menu {\n  border: 1px solid rgba(233, 237, 247, 0.15); }"));
+    assert!(dark_shell.contains(".quick-toggle:checked, .quick-toggle-has-menu:checked { border: none; }"));
     assert!(dark_shell.contains(".quick-toggle-has-menu .quick-toggle,\n.quick-toggle-has-menu .quick-toggle-menu-button {\n  background-color: transparent; color: #e9edf7; border: none; }"));
     assert!(dark_shell.contains(".toggle-switch { background-color: rgba(233, 237, 247, 0.2); box-shadow: inset 0 0 0 1px rgba(233, 237, 247, 0.15); }"));
     assert!(dark_shell.contains("-barlevel-background-color: rgba(233, 237, 247, 0.18);"));

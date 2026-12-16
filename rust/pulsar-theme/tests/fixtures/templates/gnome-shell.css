@@ -1109,7 +1109,7 @@ stage {
 .quick-toggle:checked, .quick-toggle-has-menu:checked,
 .keyboard-brightness-level .button:checked, .calendar .calendar-day.calendar-today, .button.default {
   background-color: {{accent}}; color: {{accent_fg}}; box-shadow: none; }
-.quick-toggle:checked, .quick-toggle-has-menu:checked { border-color: {{accent}}; }
+.quick-toggle:checked, .quick-toggle-has-menu:checked { border: none; }
 /* Opaque accent fill on checked split halves too so individual toggle
    queries (theme-gate leaks checked.js) and inset focus rings resolve to
    the accent color while keeping the container's matching pill border. */
@@ -1125,7 +1125,7 @@ stage {
   background-color: {{accent}}; color: {{accent_fg}}; border: none; }
 .quick-toggle:hover:checked, .button.default:hover {
   background-color: {{accent_hover}}; color: {{accent_fg}}; box-shadow: none; }
-.quick-toggle:hover:checked, .quick-toggle-has-menu:checked:hover { border-color: {{accent_hover}}; }
+.quick-toggle:hover:checked, .quick-toggle-has-menu:checked:hover { border: none; }
 .quick-toggle-has-menu:checked .quick-toggle:hover,
 .quick-toggle-has-menu .quick-toggle:checked:hover,
 .quick-toggle-has-menu:checked .quick-toggle-menu-button:hover,
@@ -1424,7 +1424,7 @@ StEntry:insensitive { background-color: rgba({{foreground_rgb}}, 0.05); color: r
 .quick-toggle:checked:active, .quick-toggle-has-menu:checked .quick-toggle:active,
 .quick-toggle-has-menu:checked .quick-toggle-menu-button:active {
   background-color: {{accent_active}}; color: {{accent_fg}}; box-shadow: none; }
-.quick-toggle:checked:active, .quick-toggle-has-menu:checked:active { border-color: {{accent_active}}; }
+.quick-toggle:checked:active, .quick-toggle-has-menu:checked:active { border: none; }
 .button.default:hover, .calendar .calendar-day.calendar-today:selected:hover { background-color: {{accent_hover}}; color: {{accent_fg}}; box-shadow: none; }
 
 /* Glass and light. The extension adds .pulsar-glass and .pulsar-lit to the
