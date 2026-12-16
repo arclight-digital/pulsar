@@ -89,11 +89,12 @@ button.destructive-action:not(.flat) {
 button.destructive-action:not(.flat):hover {
   border-color: alpha(@destructive_color, 0.44);
 }
-/* Keep flat headerbar/toolbar/popover chrome and notebook arrows borderless.
-   Match the generic button selector's specificity so flat headerbar buttons
-   (like menu buttons) never pick up raised hairlines. */
-headerbar button:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.link):not(.titlebutton):not(.sidebar-button),
-.titlebar button:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.link):not(.titlebutton):not(.sidebar-button),
+/* Keep icon-only headerbar/toolbar/popover chrome and notebook arrows borderless.
+   Text buttons (Open, Cancel) and linked groups in headerbars are filled pills in
+   adw-gtk3, so they keep the raised hairline; circular window controls get an
+   inset hairline matching GTK 4's windowcontrols > button > image. */
+headerbar button:not(.flat):not(.raised):not(.text-button):not(.suggested-action):not(.destructive-action):not(.osd):not(.link):not(.titlebutton):not(.sidebar-button),
+.titlebar button:not(.flat):not(.raised):not(.text-button):not(.suggested-action):not(.destructive-action):not(.osd):not(.link):not(.titlebutton):not(.sidebar-button),
 headerbar button.titlebutton,
 .titlebar button.titlebutton,
 actionbar button.flat,
@@ -102,20 +103,32 @@ popover button.flat,
 notebook > header > tabs > arrow {
   border-color: transparent;
 }
+headerbar button.titlebutton:not(.appmenu),
+.titlebar button.titlebutton:not(.appmenu) {
+  box-shadow: inset 0 0 0 1px {{control_edge}};
+}
+headerbar button.titlebutton:not(.appmenu):hover,
+.titlebar button.titlebutton:not(.appmenu):hover {
+  box-shadow: inset 0 0 0 1px {{control_edge_hover}};
+}
 treeview.view header button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.link):not(.titlebutton):not(.sidebar-button) {
   border-top-color: transparent;
   border-left-color: transparent;
   border-right-color: transparent;
 }
-/* Keep headerbar stack-switchers bordered as segmented pills. */
+/* Keep headerbar linked button groups and stack-switchers bordered as segmented pills. */
+headerbar .linked > button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.link):not(.titlebutton):not(.sidebar-button),
 headerbar stackswitcher.linked > button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.link):not(.titlebutton):not(.sidebar-button),
 headerbar > .stack-switcher.linked > button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.link):not(.titlebutton):not(.sidebar-button),
+.titlebar .linked > button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.link):not(.titlebutton):not(.sidebar-button),
 .titlebar stackswitcher.linked > button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.link):not(.titlebutton):not(.sidebar-button),
 .titlebar > .stack-switcher.linked > button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.link):not(.titlebutton):not(.sidebar-button) {
   border-color: {{control_edge}};
 }
+headerbar .linked > button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.link):not(.titlebutton):not(.sidebar-button):hover,
 headerbar stackswitcher.linked > button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.link):not(.titlebutton):not(.sidebar-button):hover,
 headerbar > .stack-switcher.linked > button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.link):not(.titlebutton):not(.sidebar-button):hover,
+.titlebar .linked > button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.link):not(.titlebutton):not(.sidebar-button):hover,
 .titlebar stackswitcher.linked > button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.link):not(.titlebutton):not(.sidebar-button):hover,
 .titlebar > .stack-switcher.linked > button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.link):not(.titlebutton):not(.sidebar-button):hover {
   border-color: {{control_edge_hover}};

@@ -1394,7 +1394,9 @@ fn gtk3_remaining_gtk4_and_shell_secondary_surface_borders_are_emitted() {
         "button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.link):not(.titlebutton):not(.sidebar-button),",
         "levelbar block.empty {\n  border-color: rgba(233, 237, 247, 0.15);",
         "button.destructive-action:not(.flat) {\n  border-color: alpha(@destructive_color, 0.28);",
-        "headerbar button:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.link):not(.titlebutton):not(.sidebar-button),",
+        "headerbar button:not(.flat):not(.raised):not(.text-button):not(.suggested-action):not(.destructive-action):not(.osd):not(.link):not(.titlebutton):not(.sidebar-button),",
+        "headerbar button.titlebutton:not(.appmenu),\n.titlebar button.titlebutton:not(.appmenu) {\n  box-shadow: inset 0 0 0 1px rgba(233, 237, 247, 0.15);",
+        "headerbar .linked > button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.link):not(.titlebutton):not(.sidebar-button),",
         "headerbar stackswitcher.linked > button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.link):not(.titlebutton):not(.sidebar-button),",
         "spinbutton:not(.vertical) button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.link):not(.titlebutton):not(.sidebar-button) {",
         "switch:not(:checked),\nscale trough,\nprogressbar trough {\n  box-shadow: inset 0 0 0 1px rgba(233, 237, 247, 0.15);",
@@ -1413,8 +1415,12 @@ fn gtk3_remaining_gtk4_and_shell_secondary_surface_borders_are_emitted() {
         "menubutton:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd) > button:not(.flat),",
         "splitbutton:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd),",
         "toggle-group:not(.flat):not(.osd),",
+        "windowcontrols > button > image,",
+        "windowcontrols > button:hover > image,",
         "levelbar > trough > block.empty {",
         "splitbutton.destructive-action:not(.flat) {",
+        "headerbar button.arrow-button:not(.flat):not(.raised):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),",
+        "headerbar .linked > button.image-button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),",
         "menubutton.flat > button.text-button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),",
         "splitbutton > menubutton:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd) > button:not(.flat),",
         "spinbutton > button.image-button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link),",
@@ -1422,9 +1428,12 @@ fn gtk3_remaining_gtk4_and_shell_secondary_surface_borders_are_emitted() {
     ] {
         assert!(css4.contains(needle), "missing in gtk4.css: {needle}");
     }
+    assert!(!css4.contains("headerbar button.text-button:not(.flat):not(.raised)"));
     let hc = css4.split("@media (prefers-contrast: more) {").nth(1).expect("missing HC block");
     for needle in [
         "checkbutton > radio:not(:checked):not(:indeterminate),",
+        "windowcontrols > button > image,",
+        "windowcontrols > button:hover > image,",
         "button.image-button:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):not(.card):not(.link):hover,",
         "splitbutton:not(.flat):not(.suggested-action):not(.destructive-action):not(.osd):hover,",
         "toggle-group:not(.flat):not(.osd):hover,",
