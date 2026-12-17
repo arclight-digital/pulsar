@@ -105,12 +105,13 @@ void holidayLook(float look, out vec3 nightN, out vec3 dawnN, out vec3 emitN) {
     }
 }
 
-// Calm the top-right quick settings corner and top bar strip toward the ground.
+// Calm the top-right quick settings corner and top bar strip toward the ground
+// without washing out mid-right artwork below the quick-settings card.
 void quietCorner(inout vec3 night, inout vec3 dawn) {
     float aspect = u_resolution.x / u_resolution.y;
-    vec2 qc = (uv - vec2(0.5 * aspect, 0.5)) * vec2(0.8, 1.2);
-    float quiet = exp(-dot(qc, qc) * 2.2) * u_quiet;
-    float bar = smoothstep(0.32, 0.50, uv.y) * 0.34 * u_quiet;
+    vec2 qc = (uv - vec2(0.5 * aspect, 0.5)) * vec2(1.02, 1.80);
+    float quiet = exp(-dot(qc, qc) * 2.6) * u_quiet;
+    float bar = smoothstep(0.36, 0.50, uv.y) * 0.34 * u_quiet;
     night = mix(night, u_ga, clamp(quiet * 0.85 + bar, 0.0, 1.0));
-    if (wantDawn) dawn = mixo(dawn, mix(u_da, u_db, 0.5), clamp(quiet * 0.75 + bar * 0.7, 0.0, 1.0));
+    if (wantDawn) dawn = mixo(dawn, mix(u_da, u_db, 0.5), clamp(quiet * 0.78 + bar * 0.7, 0.0, 1.0));
 }
