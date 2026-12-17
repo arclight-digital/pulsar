@@ -104,9 +104,21 @@ pub fn find_themes() -> Result<Vec<(String, PathBuf)>, Error> {
 
 /// (slug, Theme or None) in presentation order: the
 /// brand first, then themes that follow Dark Style, then dark-only, then
-/// light-only, each by name; a theme that does not parse is None, last
+/// light-only, each by name; a theme that does not parse is None, last.
+/// Hidden and out-of-season themes are omitted unless currently applied.
 pub fn ordered_themes() -> Result<Vec<(String, Option<Theme>)>, Error> {
     call(crate::engine::ordered_themes)
+}
+
+/// Like ordered_themes, including hidden and out-of-season themes.
+pub fn all_ordered_themes() -> Result<Vec<(String, Option<Theme>)>, Error> {
+    call(crate::engine::ordered_themes_all)
+}
+
+/// Whether a theme is visible today (not hidden, and inside its season when it has one).
+pub fn is_theme_visible(t: &Theme) -> bool {
+    let (month, day) = crate::sys::today();
+    t.visible_on(month, day)
 }
 
 /// A slug, a theme folder, a theme.toml, or the one

@@ -40,7 +40,11 @@ pub enum Cmd {
         no_restart: bool,
     },
     /// List the themes
-    List,
+    List {
+        /// include hidden and out-of-season themes
+        #[arg(long)]
+        all: bool,
+    },
     /// List open GTK apps, which show new colors only once reopened (with
     /// --yes, quit them as Ctrl+Q does and reopen the ones that quit)
     RestartApps {

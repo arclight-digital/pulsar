@@ -70,9 +70,8 @@ struct Shader {
     source: String,
 }
 
-fn looks_json(repo: &Path, key: &str) -> Result<Vec<String>> {
-    let p = repo.join("assets/shaders/looks/looks.json");
-    let v = json::from_str::<Value>(&sys::read_text(&p)?)
+fn looks_json_at(p: &Path, key: &str) -> Result<Vec<String>> {
+    let v = json::from_str::<Value>(&sys::read_text(p)?)
         .map_err(|m| Error::bad_value(format!("{}: not JSON: {m}", p.display())))?;
     let Some(o) = v.as_object() else { return Err(Error::failed(format!("{}: must be a JSON object", p.display()))) };
     match o.get(key) {
@@ -85,6 +84,11 @@ fn looks_json(repo: &Path, key: &str) -> Result<Vec<String>> {
     }
 }
 
+fn looks_json(repo: &Path, key: &str) -> Result<Vec<String>> {
+    let p = repo.join("assets/shaders/looks/looks.json");
+    looks_json_at(&p, key)
+}
+
 fn shader(repo: &Path) -> Result<Shader> {
     let dir = repo.join("assets/shaders");
     let order = looks_json(repo, "files")?;
@@ -93,6 +97,35 @@ fn shader(repo: &Path) -> Result<Shader> {
         parts.push(sys::read_text(&dir.join("looks").join(format!("{n}.glsl")))?);
     }
     Ok(Shader { looks: looks_json(repo, "looks")?, source: parts.join("\n") })
+}
+
+/// A named shader set under assets/shaders: `"looks"` is theme.frag + looks/,
+/// any other set (such as `"holiday"`) is `<set>.frag` + `<set>/looks.json`.
+fn shader_set(repo: &Path, set: &str) -> Result<Shader> {
+    if set == "looks" {
+        return shader(repo);
+    }
+    if set.is_empty() || !set.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_') {
+        return Err(Error::bad_value(format!("shader set {} is not a-z, 0-9, - and _", pulsar_theme::text::quote(set))));
+    }
+    let dir = repo.join("assets/shaders");
+    let sub = dir.join(set);
+    let manifest = sub.join("looks.json");
+    let order = looks_json_at(&manifest, "files")?;
+    let mut parts = vec![sys::read_text(&dir.join(format!("{set}.frag")))?];
+    for n in &order {
+        parts.push(sys::read_text(&sub.join(format!("{n}.glsl")))?);
+    }
+    Ok(Shader { looks: looks_json_at(&manifest, "looks")?, source: parts.join("\n") })
+}
+
+/// The shader set a [[wallpaper.render]] table targets ("looks" by default).
+fn spec_set(sp: &Spec) -> Result<String> {
+    match sp.get("set") {
+        None => Ok("looks".into()),
+        Some(toml::Value::String(s)) => Ok(s.clone()),
+        Some(v) => Err(Error::bad_value(format!("a [[wallpaper.render]] set must be text, found {}", v.type_str()))),
+    }
 }
 
 /// u_look: a look's place in looks.json (the last place of a name listed twice)
@@ -444,6 +477,12 @@ fn write_uniforms(p: &Paths, sh: &Shader, out: &str) -> Result<()> {
     for theme in themes(p) {
         let theme = theme?;
         let specs = renders(&theme)?;
+        // Themes driven by a second shader set, or seasonal/easter-egg themes,
+        // stay out of the site hero's uniforms, which only runs the core looks.
+        let non_core = specs.iter().try_fold(false, |acc, sp| Ok::<bool, Error>(acc || spec_set(sp)? != "looks"))?;
+        if non_core || theme.is_easter_egg() {
+            continue;
+        }
         let mut variants: Vec<(String, Value)> = Vec::new();
         for variant in ["dark", "light"] {
             let Some(first) = first_wallpaper(&theme, variant)? else { continue };
@@ -532,9 +571,10 @@ fn run(a: args::Args) -> Result<()> {
     }
     let (w, h) = if a.preview { (640, 400) } else { (a.width, a.height) };
     let mut ctx = gl::Context::standalone().map_err(|m| Error::failed(format!("no OpenGL context: {m}")))?;
-    let prog = ctx
+    let core_prog = ctx
         .program(VERTEX, &format!("{PREAMBLE}{}", sh.source))
         .map_err(|m| Error::failed(format!("the shader does not compile: {m}")))?;
+    let mut sets: Vec<(String, Shader, gl::Program)> = vec![("looks".into(), sh, core_prog)];
     let mut entries: Vec<Entry> = Vec::new();
     for theme in themes(&p) {
         let theme = theme?;
@@ -543,6 +583,7 @@ fn run(a: args::Args) -> Result<()> {
             continue;
         }
         for spec in specs {
+            let set = spec_set(&spec)?;
             let look = spec_str(&spec, "look")?.unwrap_or("");
             let variant = spec_str(&spec, "variant")?.unwrap_or("");
             let dest = if a.preview {
@@ -551,11 +592,22 @@ fn run(a: args::Args) -> Result<()> {
                 theme.dir.join("backgrounds").join(format!("{look}-{variant}.png"))
             };
             if !a.sheet_only {
+                let idx = match sets.iter().position(|(n, _, _)| *n == set) {
+                    Some(i) => i,
+                    None => {
+                        let s = shader_set(&p.repo, &set)?;
+                        let prog = ctx
+                            .program(VERTEX, &format!("{PREAMBLE}{}", s.source))
+                            .map_err(|m| Error::failed(format!("the {set} shader does not compile: {m}")))?;
+                        sets.push((set.clone(), s, prog));
+                        sets.len() - 1
+                    }
+                };
                 if let Some(dir) = dest.parent() {
                     sys::mkdirs(dir)?;
                 }
-                let u = uniforms(&theme, &spec, &sh.looks)?;
-                let img = ctx.render(&prog, w, h, &u).map_err(|m| Error::failed(format!("the shader did not render: {m}")))?;
+                let u = uniforms(&theme, &spec, &sets[idx].1.looks)?;
+                let img = ctx.render(&sets[idx].2, w, h, &u).map_err(|m| Error::failed(format!("the shader did not render: {m}")))?;
                 png::save(&dest, &img, !a.preview).map_err(|e| Error::io(&e, &dest))?;
                 sys::print(&format!("  {}", rel(&dest, &p.repo)?))?;
             }

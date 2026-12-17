@@ -41,8 +41,17 @@ display them:
   corrected slots (Tokyo Night's base16 "red" is pale blue-white), and the
   contrast fit: text hues shift in OKLab lightness only until they clear WCAG
   AA, with hue and chroma unchanged.
-- Pulsar, Pulsar Holo, Eclipse, Magnetosphere, Redshift, and Regolith are
-  written by hand (Pulsar and Pulsar Holo follow the site's DESIGN.md).
+- Pulsar, Pulsar Holo, Eclipse, Magnetosphere, Redshift, Regolith, and
+  Christmas are written by hand (Pulsar and Pulsar Holo follow the site's
+  DESIGN.md).
+- Seasonal and easter-egg themes set `season = "MM-DD..MM-DD"` (inclusive,
+  wrapping across New Year when the start is after the end) or `hidden = true`
+  in `theme.toml`. Christmas (`season = "12-01..12-31"`) appears in
+  `pulsar theme list`, `next`/`prev`, and Themes during December. Outside its
+  season, a seasonal or hidden theme stays out of those lists unless currently
+  applied; `pulsar theme set <slug>`, `pulsar theme list --all`,
+  `pulsar theme audit`, and an exact slug or name search in Themes reach it
+  year-round.
 - `pulsar theme audit` re-checks all of it. The Containerfile refuses to
   build if any theme fails.
 
@@ -161,6 +170,12 @@ The site's hero can show any of the eight in any theme:
   into color.
 - `orbit`: the dark edge of a ringed planet, lit from behind by a low sun.
 - `beacon`: a pulsar's two beams sweeping through dust.
+
+Holiday and easter-egg themes use a second shader set under
+`assets/shaders/holiday/` (`holiday.frag` and `holiday/looks.json`: `bough`,
+`tinsel`, and `hearth`), selected with `set = "holiday"` in
+`[[wallpaper.render]]`. Keeping this set separate from `assets/shaders/looks/`
+leaves the brand wallpapers and the site's `--uniforms` export unchanged.
 
 A look a theme has no render table for takes its colors and light
 direction from the theme's primary table. Light variants draw the looks in

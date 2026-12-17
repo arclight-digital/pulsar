@@ -137,6 +137,7 @@ fn run_case(i: usize, case: &Obj) -> Value {
         ("LANG".into(), "C.UTF-8".into()),
         ("PULSAR_THEME_PATH".into(), themes()),
         ("PULSAR_THEME_TEMPLATES".into(), templates()),
+        ("PULSAR_THEME_DATE".into(), "2026-12-16".into()),
         ("XDG_DATA_DIRS".into(), format!("{r}/share")),
     ];
     if let Some(d) = case.get("dconf") {

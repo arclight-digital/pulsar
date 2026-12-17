@@ -183,6 +183,27 @@ fn uniforms_are_the_recorded_ones_byte_for_byte() {
 }
 
 #[test]
+fn uniforms_skips_holiday_shader_set_and_easter_egg_themes() {
+    let t = Tree::new("uniforms-holiday");
+    t.shaders();
+    t.theme("pulsar");
+    // Add a seasonal theme driven by the holiday shader set
+    let holiday = t.themes().join("christmas");
+    std::fs::create_dir_all(&holiday).unwrap();
+    std::fs::write(
+        holiday.join("theme.toml"),
+        "name = \"Christmas\"\nseason = \"12-01..12-31\"\n[dark]\nbackground = \"#121d16\"\nforeground = \"#f3ebdc\"\n[wallpaper]\ndark = [\"backgrounds/bough-dark.jxl\"]\n[[wallpaper.render]]\nvariant = \"dark\"\nset = \"holiday\"\nlook = \"bough\"\n",
+    )
+    .unwrap();
+    let (status, out, err) = t.run(RENDER, &["--uniforms", "u.json"]);
+    assert_eq!((status, err.as_str()), (0, ""));
+    assert_eq!(out, "uniforms for 1 themes: u.json\n");
+    let text = std::fs::read_to_string(t.dir.join("u.json")).unwrap();
+    assert!(text.contains("\"pulsar\""));
+    assert!(!text.contains("\"christmas\""));
+}
+
+#[test]
 fn a_first_wallpaper_without_a_table_ends_the_uniforms_run() {
     let t = Tree::new("notable");
     t.shaders();

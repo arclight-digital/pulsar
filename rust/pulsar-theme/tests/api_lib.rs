@@ -21,6 +21,7 @@ fn an_app_uses_the_engine_from_any_thread_and_gets_errors_back() {
         ("PATH", stub.clone()),
         ("PULSAR_THEME_PATH", fixtures.join("themes")),
         ("PULSAR_THEME_TEMPLATES", fixtures.join("templates")),
+        ("PULSAR_THEME_DATE", "2026-12-16".into()),
         ("PULSAR_THEME_FAKE_DCONF", dconf.clone()),
     ] {
         std::env::set_var(k, v);
@@ -49,6 +50,13 @@ fn an_app_uses_the_engine_from_any_thread_and_gets_errors_back() {
     let (scheme, n) = t.join().unwrap();
     assert_eq!(scheme, "dark");
     assert_eq!(n, rows.len());
+    assert_eq!(pt::all_ordered_themes().unwrap().len(), n);
+    // Out of season: seasonal themes drop out of ordered_themes while all_ordered_themes keeps them
+    std::env::set_var("PULSAR_THEME_DATE", "2026-07-04");
+    let off = pt::ordered_themes().unwrap();
+    assert!(!off.iter().any(|(s, _)| s == "christmas"));
+    assert!(pt::all_ordered_themes().unwrap().iter().any(|(s, _)| s == "christmas"));
+    std::env::set_var("PULSAR_THEME_DATE", "2026-12-16");
 
     // a failure is an Err with its kind and one line that says why
     let e = pt::load_theme("o").unwrap_err();

@@ -436,6 +436,30 @@ pub fn now_iso() -> String {
     chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string()
 }
 
+/// Today's local (month, day), 1-based. PULSAR_THEME_DATE (YYYY-MM-DD or
+/// MM-DD) overrides it for tests.
+pub fn today() -> (u32, u32) {
+    use chrono::Datelike;
+    if let Ok(raw) = std::env::var("PULSAR_THEME_DATE") {
+        let s = raw.trim();
+        let parts: Vec<&str> = s.split('-').collect();
+        let md = match parts.as_slice() {
+            [_, m, d] => Some((*m, *d)),
+            [m, d] => Some((*m, *d)),
+            _ => None,
+        };
+        if let Some((ms, ds)) = md {
+            if let (Ok(m), Ok(d)) = (ms.parse::<u32>(), ds.parse::<u32>()) {
+                if (1..=12).contains(&m) && (1..=31).contains(&d) {
+                    return (m, d);
+                }
+            }
+        }
+    }
+    let now = chrono::Local::now();
+    (now.month(), now.day())
+}
+
 /// The state lock: STATE/.lock opened (made if it is not there) and locked
 /// for this process alone, until the returned file is unlocked or dropped.
 /// It waits for whoever holds it.

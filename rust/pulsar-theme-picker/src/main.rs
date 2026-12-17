@@ -23,6 +23,7 @@ struct Entry {
     child: gtk::FlowBoxChild,
     slug: String,
     card: ThemeCard,
+    hidden: bool,
 }
 
 struct Picker {
@@ -122,9 +123,10 @@ impl Picker {
         }
         let cur = pulsar_theme::current_theme()?;
         let mut first = None;
-        for (slug, th) in pulsar_theme::ordered_themes()? {
+        for (slug, th) in pulsar_theme::all_ordered_themes()? {
             let Some(th) = th else { continue };
             let current = Some(&slug) == cur.as_ref();
+            let hidden = !current && !pulsar_theme::is_theme_visible(&th);
             let card = ThemeCard::new(&th, current, 400, None)?;
             let child = gtk::FlowBoxChild::builder().child(&card.widget).css_classes(["pt-child"]).build();
             child.set_tooltip_text(Some(&logic::tooltip(&slug)));
@@ -132,7 +134,7 @@ impl Picker {
                 first = Some(child.clone());
             }
             // known before it joins the grid: the filter asks about it then
-            p.entries.borrow_mut().push(Entry { child: child.clone(), slug, card });
+            p.entries.borrow_mut().push(Entry { child: child.clone(), slug, card, hidden });
             flow.append(&child);
         }
         let sc = gtk::ScrolledWindow::builder()
@@ -206,7 +208,7 @@ impl Picker {
     fn matches(&self, i: usize) -> bool {
         let es = self.entries.borrow();
         let th = &es[i].card.theme;
-        logic::matches(&self.search.text(), &th.name, &es[i].slug, &th.author)
+        logic::matches_entry(&self.search.text(), &th.name, &es[i].slug, &th.author, es[i].hidden)
     }
 
     fn first_visible(&self) -> Option<usize> {

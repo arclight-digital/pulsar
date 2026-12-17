@@ -112,7 +112,7 @@ fn run(cli: Cli) -> error::Result<Option<i32>> {
         }
         Cmd::Init { theme, force } => engine::cmd_init(&theme, force)?,
         Cmd::Notice => engine::cmd_notice()?,
-        Cmd::List => engine::cmd_list()?,
+        Cmd::List { all } => engine::cmd_list(all)?,
         Cmd::Next => engine::cmd_cycle(1)?,
         Cmd::Prev => engine::cmd_cycle(-1)?,
         Cmd::BgNext => engine::cmd_bg_next()?,

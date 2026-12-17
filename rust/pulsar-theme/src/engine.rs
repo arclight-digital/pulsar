@@ -43,9 +43,9 @@ pub fn find_themes() -> Vec<(String, PathBuf)> {
     seen
 }
 
-/// Brand first, both-mode, dark-only, light-only, each
-/// by name; what does not parse last
-pub fn ordered_themes() -> Result<Vec<(String, Option<Theme>)>> {
+/// Every theme on the search path in presentation order: brand first,
+/// both-mode, dark-only, light-only, each by name; what does not parse last.
+pub fn ordered_themes_all() -> Result<Vec<(String, Option<Theme>)>> {
     let mut rows: Vec<((bool, u8, String), String, Option<Theme>)> = Vec::new();
     for (slug, path) in find_themes() {
         match Theme::load(&path) {
@@ -59,6 +59,20 @@ pub fn ordered_themes() -> Result<Vec<(String, Option<Theme>)>> {
     }
     rows.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(rows.into_iter().map(|(_, s, t)| (s, t)).collect())
+}
+
+/// Themes visible today in presentation order: hides pure easter eggs and
+/// out-of-season themes unless currently applied. Broken themes stay listed.
+pub fn ordered_themes() -> Result<Vec<(String, Option<Theme>)>> {
+    let cur = current_state().ok().and_then(|st| st_str(&st, "theme"));
+    let (month, day) = sys::today();
+    Ok(ordered_themes_all()?
+        .into_iter()
+        .filter(|(slug, t)| match t {
+            None => true,
+            Some(t) => t.visible_on(month, day) || cur.as_deref() == Some(slug.as_str()),
+        })
+        .collect())
 }
 
 pub fn load_theme(name: &str) -> Result<Theme> {
@@ -2883,10 +2897,11 @@ fn ansi_swatch(c: &Color) -> String {
     }
 }
 
-pub fn cmd_list() -> Result<()> {
+pub fn cmd_list(all: bool) -> Result<()> {
     let cur = st_str(&current_state()?, "theme");
     let paths = find_themes();
-    for (slug, t) in ordered_themes()? {
+    let list = if all { ordered_themes_all()? } else { ordered_themes()? };
+    for (slug, t) in list {
         let r = (|| -> Result<String> {
             let t = match t {
                 Some(t) => t,

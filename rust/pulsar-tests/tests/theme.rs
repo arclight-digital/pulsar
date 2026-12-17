@@ -1129,15 +1129,62 @@ fn looks_glsl() -> Vec<PathBuf> {
     sorted(&repo().join("assets/shaders/looks")).into_iter().filter(|p| p.extension().is_some_and(|e| e == "glsl")).collect()
 }
 
+fn holiday_glsl() -> Vec<PathBuf> {
+    sorted(&repo().join("assets/shaders/holiday")).into_iter().filter(|p| p.extension().is_some_and(|e| e == "glsl")).collect()
+}
+
 #[test]
 fn no_baked_scanline_raster_in_either_wallpaper_shader() {
     setup();
     let r = repo();
-    let mut files = vec![r.join("assets/shaders/theme.frag"), r.join("assets/shaders/pulsar.frag")];
+    let mut files = vec![
+        r.join("assets/shaders/theme.frag"),
+        r.join("assets/shaders/pulsar.frag"),
+        r.join("assets/shaders/holiday.frag"),
+    ];
     files.extend(looks_glsl());
+    files.extend(holiday_glsl());
     for f in &files {
         assert!(!has_re(f, r"gl_FragCoord.y \* 2.0944"), "{}", f.display());
     }
+}
+
+#[test]
+fn holiday_shader_set_has_its_manifest_entry_and_look_files() {
+    setup();
+    let r = repo();
+    let d = r.join("assets/shaders/holiday");
+    assert!(nonempty(&r.join("assets/shaders/holiday.frag")));
+    let j: serde_json::Value = serde_json::from_str(&read(&d.join("looks.json"))).unwrap();
+    let list = |k: &str| -> Vec<String> { j[k].as_array().unwrap().iter().map(|v| v.as_str().unwrap().to_string()).collect() };
+    assert_eq!(list("looks").join(" "), "bough tinsel hearth");
+    for n in list("files") {
+        assert!(nonempty(&d.join(format!("{n}.glsl"))), "{n}");
+    }
+}
+
+#[test]
+fn seasonal_theme_shows_in_season_hides_off_season_and_sets_year_round() {
+    setup();
+    let engine = need_engine!();
+    let mut b = bench("seasonal");
+    b.fake_dconf();
+    // In season (December): listed by default
+    let dec = b.run_with(&[("PULSAR_THEME_DATE", "2026-12-16")], &engine, &["list"]);
+    assert_eq!(dec.status, 0, "{}", dec.output);
+    assert!(any_line_matches(&dec.output, r"^  christmas .*\[dark\+light\]$"), "{}", dec.output);
+    // Out of season (July): hidden from default list, shown with --all
+    let jul = b.run_with(&[("PULSAR_THEME_DATE", "2026-07-04")], &engine, &["list"]);
+    assert_eq!(jul.status, 0, "{}", jul.output);
+    assert!(!any_line_matches(&jul.output, r"^\s*\*?\s*christmas\b"), "{}", jul.output);
+    let jul_all = b.run_with(&[("PULSAR_THEME_DATE", "2026-07-04")], &engine, &["list", "--all"]);
+    assert_eq!(jul_all.status, 0, "{}", jul_all.output);
+    assert!(any_line_matches(&jul_all.output, r"^  christmas .*\[dark\+light\]$"), "{}", jul_all.output);
+    // Still settable by name in July, and stays listed while active
+    b.ok_with(&[("PULSAR_THEME_DATE", "2026-07-04")], &engine, &["set", "christmas", "--no-restart"]);
+    let jul_active = b.run_with(&[("PULSAR_THEME_DATE", "2026-07-04")], &engine, &["list"]);
+    assert_eq!(jul_active.status, 0, "{}", jul_active.output);
+    assert!(any_line_matches(&jul_active.output, r"^\* christmas .*\[dark\+light\]$"), "{}", jul_active.output);
 }
 
 #[test]

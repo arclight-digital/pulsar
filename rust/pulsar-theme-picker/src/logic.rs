@@ -54,6 +54,17 @@ pub fn matches(query: &str, name: &str, slug: &str, author: &str) -> bool {
     name.to_lowercase().contains(&q) || slug.contains(&q) || author.to_lowercase().contains(&q)
 }
 
+/// Like matches, for a card that may be hidden (out of season or an easter egg
+/// and not currently applied): hidden cards stay out of the default grid and
+/// appear only on an exact case-insensitive match for their slug or name.
+pub fn matches_entry(query: &str, name: &str, slug: &str, author: &str, hidden: bool) -> bool {
+    if !hidden {
+        return matches(query, name, slug, author);
+    }
+    let q = query.trim().to_lowercase();
+    !q.is_empty() && (q == slug || q == name.to_lowercase())
+}
+
 /// The failed switch's dialog text: the end of what `set` printed, or a
 /// line naming the command when it printed nothing
 pub fn failure_body(out: &str, slug: &str) -> String {
@@ -167,6 +178,21 @@ mod tests {
         // lowercase as Unicode has it: a final sigma, and the dotted capital I
         assert!(matches("ς", "ΟΔΟΣ", "x", ""));
         assert!(matches("i\u{307}", "İzmir", "x", ""));
+    }
+
+    #[test]
+    fn hidden_entries_stay_out_of_default_browse_and_unlock_on_exact_match() {
+        // visible card behaves like matches()
+        assert!(matches_entry("", "Christmas", "christmas", "Arclight", false));
+        assert!(matches_entry("chris", "Christmas", "christmas", "Arclight", false));
+        // hidden/out-of-season card stays hidden on empty query and partial substring
+        assert!(!matches_entry("", "Christmas", "christmas", "Arclight", true));
+        assert!(!matches_entry("   ", "Christmas", "christmas", "Arclight", true));
+        assert!(!matches_entry("chris", "Christmas", "christmas", "Arclight", true));
+        assert!(!matches_entry("arclight", "Christmas", "christmas", "Arclight", true));
+        // exact slug or name unlocks it (case-insensitive)
+        assert!(matches_entry("christmas", "Christmas", "christmas", "Arclight", true));
+        assert!(matches_entry("  CHRISTMAS ", "Christmas", "christmas", "Arclight", true));
     }
 
     #[test]

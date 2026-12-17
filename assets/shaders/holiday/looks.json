@@ -1,0 +1,5 @@
+{
+  "comment": "Holiday and easter-egg wallpaper looks, in u_look order, assembled after assets/shaders/holiday.frag. Kept apart from assets/shaders/looks/looks.json so seasonal and easter-egg shaders stay out of the brand set and the site hero.",
+  "looks": ["bough", "tinsel", "hearth"],
+  "files": ["shared", "bough", "tinsel", "hearth"]
+}

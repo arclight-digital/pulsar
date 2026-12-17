@@ -793,6 +793,44 @@ pub fn plain_line(s: &str) -> String {
     kept.trim().to_string()
 }
 
+/// Calendar window (month, day) inclusive; wraps across New Year when start > end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Season {
+    pub start: (u32, u32),
+    pub end: (u32, u32),
+}
+
+impl Season {
+    fn parse_md(s: &str) -> Option<(u32, u32)> {
+        let (ms, ds) = s.trim().split_once('-')?;
+        if ms.len() != 2 || ds.len() != 2 {
+            return None;
+        }
+        let (m, d) = (ms.parse::<u32>().ok()?, ds.parse::<u32>().ok()?);
+        let max_d = match m {
+            1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+            4 | 6 | 9 | 11 => 30,
+            2 => 29,
+            _ => return None,
+        };
+        if (1..=max_d).contains(&d) { Some((m, d)) } else { None }
+    }
+
+    pub fn parse(raw: &str) -> Option<Season> {
+        let (a, b) = raw.trim().split_once("..")?;
+        Some(Season { start: Self::parse_md(a)?, end: Self::parse_md(b)? })
+    }
+
+    pub fn active_on(&self, month: u32, day: u32) -> bool {
+        let cur = (month, day);
+        if self.start <= self.end {
+            cur >= self.start && cur <= self.end
+        } else {
+            cur >= self.start || cur <= self.end
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Theme {
     pub dir: PathBuf,
@@ -806,6 +844,10 @@ pub struct Theme {
     pub prefer: String,
     /// (dark, light)
     pub wallpapers: [Vec<PathBuf>; 2],
+    /// pure easter egg: hidden from lists/cycling until named explicitly
+    pub hidden: bool,
+    /// seasonal window: listed in season, easter egg the rest of the year
+    pub season: Option<Season>,
 }
 
 impl Theme {
@@ -886,7 +928,31 @@ impl Theme {
                 wallpapers[i].push(if p.is_absolute() { p } else { dir.join(&p) });
             }
         }
-        Ok(Theme { dir, file: path.to_path_buf(), raw, slug, name, author, variants, prefer, wallpapers })
+        let hidden = match raw.get("hidden") {
+            None => false,
+            Some(toml::Value::Boolean(b)) => *b,
+            Some(v) => return Err(bad(format!("hidden must be a boolean, found {}", v.type_str()))),
+        };
+        let season = match raw.get("season") {
+            None => None,
+            Some(toml::Value::String(s)) => match Season::parse(s) {
+                Some(w) => Some(w),
+                None => return Err(bad(format!("season {} must be \"MM-DD..MM-DD\"", crate::text::quote(s)))),
+            },
+            Some(v) => return Err(bad(format!("season must be \"MM-DD..MM-DD\", found {}", v.type_str()))),
+        };
+        Ok(Theme { dir, file: path.to_path_buf(), raw, slug, name, author, variants, prefer, wallpapers, hidden, season })
+    }
+
+    pub fn visible_on(&self, month: u32, day: u32) -> bool {
+        if self.hidden {
+            return false;
+        }
+        self.season.is_none_or(|s| s.active_on(month, day))
+    }
+
+    pub fn is_easter_egg(&self) -> bool {
+        self.hidden || self.season.is_some()
     }
 
     pub fn both(&self) -> bool {
@@ -1487,5 +1553,54 @@ mod tests {
             dir.join("cost$.png"),
         ];
         assert_eq!(th.wallpapers[0], want);
+    }
+
+    #[test]
+    fn season_parses_ranges_including_year_wrap_and_rejects_bad_dates() {
+        let dec = super::Season::parse("12-01..12-31").unwrap();
+        assert!(dec.active_on(12, 1));
+        assert!(dec.active_on(12, 16));
+        assert!(dec.active_on(12, 31));
+        assert!(!dec.active_on(11, 30));
+        assert!(!dec.active_on(1, 1));
+
+        let wrap = super::Season::parse("12-20..01-05").unwrap();
+        assert!(wrap.active_on(12, 20));
+        assert!(wrap.active_on(12, 31));
+        assert!(wrap.active_on(1, 1));
+        assert!(wrap.active_on(1, 5));
+        assert!(!wrap.active_on(12, 19));
+        assert!(!wrap.active_on(1, 6));
+        assert!(!wrap.active_on(7, 4));
+
+        for bad in ["", "12-1..12-31", "13-01..12-31", "02-30..03-01", "04-31..05-01", "12-01"] {
+            assert!(super::Season::parse(bad).is_none(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn hidden_and_season_control_theme_visibility_and_validate_types() {
+        let d = tempfile::tempdir().unwrap();
+        let make = |slug: &str, extra: &str| {
+            let dir = d.path().join(slug);
+            std::fs::create_dir_all(&dir).unwrap();
+            let f = dir.join("theme.toml");
+            std::fs::write(&f, format!("name = \"{slug}\"\n{extra}[dark]\nbackground = \"#101010\"\nforeground = \"#f0f0f0\"\n")).unwrap();
+            f
+        };
+        let seasonal = super::Theme::load(&make("christmas", "season = \"12-01..12-31\"\n")).unwrap();
+        assert!(seasonal.visible_on(12, 16));
+        assert!(!seasonal.visible_on(7, 4));
+        assert!(seasonal.is_easter_egg());
+
+        let hidden = super::Theme::load(&make("secret", "hidden = true\n")).unwrap();
+        assert!(!hidden.visible_on(12, 16));
+        assert!(!hidden.visible_on(7, 4));
+        assert!(hidden.is_easter_egg());
+
+        let bad_season = super::Theme::load(&make("bad-s", "season = \"december\"\n")).unwrap_err();
+        assert!(bad_season.msg.contains("MM-DD..MM-DD"), "{}", bad_season.msg);
+        let bad_hidden = super::Theme::load(&make("bad-h", "hidden = \"yes\"\n")).unwrap_err();
+        assert!(bad_hidden.msg.contains("hidden must be a boolean"), "{}", bad_hidden.msg);
     }
 }

@@ -1,0 +1,153 @@
+# Christmas: deep evergreen pine grounds, holly-berry crimson accents,
+# and warm fairy-light gold highlights, with a snowy parchment light variant.
+# Listed in Themes during December and available by name year-round.
+name = "Christmas"
+author = "Arclight"
+source = "original"
+prefer = "dark"
+gnome_accent = "red"
+season = "12-01..12-31"
+
+[dark]
+background = "#121d16"
+background_sunken = "#0e1711"
+background_deep = "#0a110d"
+background_raised = "#1c2c22"
+foreground = "#f3ebdc"
+foreground_dim = "#c8bfb0"
+foreground_bright = "#fffaf0"
+muted = "#8fa395"
+selection = "#263c2e"
+accent = "#f0656b"
+red = "#f26b70"
+orange = "#f09c5a"
+yellow = "#f2cf72"
+green = "#7cd48c"
+cyan = "#6fd4c4"
+blue = "#84b6f0"
+magenta = "#e391ca"
+brown = "#cfa078"
+bright_red = "#ff858a"
+bright_yellow = "#ffe08c"
+bright_green = "#9ae3a6"
+bright_cyan = "#8fe3d5"
+bright_blue = "#a1c9f7"
+bright_magenta = "#edaad9"
+window = "#121d16"
+view = "#0e1711"
+headerbar = "#1a2920"
+sidebar = "#121d16"
+card = "#1c2c22"
+popover = "#223529"
+
+# Snowy morning: warm cream parchment, deep pine ink, cranberry accents.
+[light]
+background = "#f7f2e7"
+background_sunken = "#ede6d6"
+background_deep = "#e4dccb"
+background_raised = "#ede6d6"
+foreground = "#18281e"
+foreground_dim = "#415447"
+foreground_bright = "#0c1710"
+muted = "#5b6e61"
+selection = "#d8e4d9"
+accent = "#b32433"
+red = "#b32433"
+orange = "#a84a0c"
+yellow = "#825f00"
+green = "#1f6b36"
+cyan = "#0e6b66"
+blue = "#25589c"
+magenta = "#8f2d6e"
+brown = "#7d4d2a"
+bright_red = "#c72d3d"
+bright_yellow = "#946d00"
+bright_green = "#277a40"
+bright_cyan = "#167a75"
+bright_blue = "#2f64ad"
+bright_magenta = "#a1377e"
+window = "#f7f2e7"
+view = "#fdfbf5"
+headerbar = "#ede6d6"
+sidebar = "#f1ebde"
+card = "#fdfbf5"
+popover = "#fffdf9"
+
+[wallpaper]
+dark = ["backgrounds/bough-dark.jxl", "backgrounds/tinsel-dark.jxl", "backgrounds/hearth-dark.jxl"]
+light = ["backgrounds/bough-light.jxl", "backgrounds/tinsel-light.jxl", "backgrounds/hearth-light.jxl"]
+
+[[wallpaper.render]]
+variant = "dark"
+set = "holiday"
+look = "bough"
+c1 = "red"
+c2 = "green"
+c3 = "yellow"
+c4 = "cyan"
+desat = 0.05
+gain = 1.05
+stars = 0.9
+glow = 1.0
+
+[[wallpaper.render]]
+variant = "dark"
+set = "holiday"
+look = "tinsel"
+c1 = "red"
+c2 = "green"
+c3 = "yellow"
+c4 = "cyan"
+desat = 0.08
+gain = 1.1
+stars = 0.6
+glow = 1.0
+
+[[wallpaper.render]]
+variant = "dark"
+set = "holiday"
+look = "hearth"
+c1 = "red"
+c2 = "green"
+c3 = "yellow"
+c4 = "cyan"
+desat = 0.06
+gain = 1.08
+stars = 0.5
+glow = 1.0
+
+[[wallpaper.render]]
+variant = "light"
+set = "holiday"
+look = "bough"
+c1 = "red"
+c2 = "green"
+c3 = "#c99422"
+c4 = "cyan"
+wash = 0.28
+dawn_bottom = "background"
+dawn_top = "background~muted@0.12"
+
+[[wallpaper.render]]
+variant = "light"
+set = "holiday"
+look = "tinsel"
+c1 = "red"
+c2 = "green"
+c3 = "#c99422"
+c4 = "cyan"
+wash = 0.30
+dawn_bottom = "background"
+dawn_top = "background~muted@0.12"
+
+[[wallpaper.render]]
+variant = "light"
+set = "holiday"
+look = "hearth"
+c1 = "red"
+c2 = "green"
+c3 = "#c99422"
+c4 = "cyan"
+wash = 0.32
+dawn_bottom = "background"
+dawn_top = "background~muted@0.12"
