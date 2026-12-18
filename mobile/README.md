@@ -1,9 +1,10 @@
 # Pulsar Agents Mobile (iOS and Android)
 
 Flutter app for iPhone, iPad, and Android that connects to Pulsar coding-agent
-sessions over SSH. It covers the session list, live terminal, Changes diff
-viewer, and Inbox. Snapshot rollback, Inbox Trash, Preferences, and push
-notifications are not implemented yet.
+sessions over SSH. It covers the session list, live terminal, integrated bottom
+shell, Changes diff viewer with per-file revert, and Inbox. Full-session
+snapshot rollback, Inbox Trash, Preferences, and push notifications are not
+implemented yet.
 
 ## What it does
 
@@ -14,26 +15,43 @@ notifications are not implemented yet.
   Ed25519 public key (stored in iOS Keychain or Android Keystore via
   `flutter_secure_storage`). Machines added by hand do not have their host key
   pinned yet.
-- **Sidebar and tablet layout:** Split view on iPad and Android tablets, push
-  navigation on phones. Shows a machine switcher with connection status,
-  shortcuts to waiting sessions and unread messages, the **Inbox**,
-  deterministic session icons matching desktop Agents, context-window meters,
-  search, archived sessions, and 12-second polling while in the foreground.
+- **Sidebar and tablet layout:** Push navigation below 760dp, and a 3-pane
+  desktop layout on iPad and Android tablets. The tablet sidebar collapses
+  between 304dp and a 68dp icon rail, folds project groups, and supports an
+  **All machines** view across multiple paired hosts. Above 1024dp the Changes
+  and Inbox rail docks resizable beside the live terminal (it closes when the
+  window shrinks below 1024dp and never auto-opens on widen). Between 760dp and
+  1023dp it opens as a slide-over panel. Starting a session on tablet opens an
+  inline launcher card instead of a bottom sheet. Hardware keyboard shortcuts:
+  `Cmd/Ctrl+Shift+D` toggles the Changes rail, `Cmd+B` / `Ctrl+Shift+B` toggles
+  the compact sidebar, `Cmd+K` / `Ctrl+Shift+K` focuses search, `Cmd+N` /
+  `Ctrl+Shift+N` opens the launcher, `Cmd+I` / `Ctrl+Shift+I` opens Inbox,
+  `Cmd/Ctrl+\`` toggles the bottom shell, and `Cmd/Ctrl++`/`-`/`0` adjusts text
+  size.
 - **Terminal (`xterm` + `dartssh2`):**
-  - Attaches via `PULSAR_AGENT_VIEW=1` so tmux's bottom bar stays hidden,
-    paired with Pulsar's compact bottom status bar (tap for session details).
+  - Attaches via `PULSAR_AGENT_VIEW=1` with a per-view `PULSAR_AGENT_VIEW_TAG`.
+    On tablets a 6-session LRU terminal pool keeps buffers alive across sidebar
+    switches and notifies `pulsar agent sizes --view <tag> hidden|shown` so
+    background views do not resize a desktop window.
+  - Pairs with Pulsar's bottom status bar (wide single-row telemetry with Shell,
+    Changes, and Inbox toggles on tablets, and a compact bar on phones).
+  - Supports an optional per-session integrated bottom shell split (`Ctrl+\``)
+    backed by a 4-entry shell pool.
   - Uses Pulsar's 16 ANSI colors and bundled Host Grotesk and JetBrains Mono.
   - Sets `deleteDetection: true` so Gboard backspace deletes characters.
   - **Accessory bar:** Leading prompt composer (long-press Send to paste
     without Enter) and `esc`; scrollable `ctrl`, `alt` (or `⌥` on iOS), `tab`,
     `⇧tab`, newline (`alt↩` / `⌥↩`), `^C`/`^D`/`^L`, hold-to-repeat arrows,
     `fn` menu (history scroll, navigation, readline shortcuts, F1-F12), Paste,
-    and `Aa` text size; trailing keyboard toggle.
-- **Changes and Inbox:** Collapsible diff cards with `All changes` / `Last turn`
-  scope, `Wrap lines` / `Unwrap lines` toggle, and tap-a-line commenting
-  (`Paste into prompt` or `Send to Inbox`). Messages sent from this app use
-  sender name `mobile` and require messaging to be enabled on the machine
-  (`pulsar agent messages`).
+    and `Aa` text size; trailing keyboard toggle. Collapses to a slim utility
+    strip on tablets when using a hardware keyboard.
+- **Changes and Inbox:** Collapsible diff cards on phones and a sticky file
+  list over unified diff in the tablet Changes rail, with `All changes` /
+  `Last turn` scope, `Wrap lines` / `Unwrap lines` toggle, per-file `Revert`
+  (`pulsar agent undo <session> --file <path>` with confirmation), and
+  tap-a-line commenting (`Paste into prompt` or `Send to Inbox`). Messages sent
+  from this app use sender name `mobile` and require messaging to be enabled on
+  the machine (`pulsar agent messages`).
 - **Demo mode:** Starts with a sample machine so you can test the interface on
   a simulator, emulator, or during store review without a Pulsar host.
 

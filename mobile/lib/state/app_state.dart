@@ -6,14 +6,26 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/pulsar_models.dart';
 import '../ssh/pulsar_client.dart';
 import '../theme/pulsar_theme.dart';
+import 'terminal_pool.dart';
 
 class AppState extends ChangeNotifier {
   static const _hostsPrefsKey = 'pulsar.mobile.hosts.v1';
   static const _fontSizePrefsKey = 'pulsar.mobile.terminal.fontSize';
   static const _themeModePrefsKey = 'pulsar.mobile.themeMode';
+  static const _collapsedProjectsPrefsKey = 'pulsar.mobile.collapsedProjects.v1';
+  static const _sidebarCompactPrefsKey = 'pulsar.mobile.sidebarCompact';
+  static const _touchKeysCollapsedPrefsKey = 'pulsar.mobile.touchKeysCollapsed';
+  static const _railWidthPrefsKey = 'pulsar.mobile.railWidth';
+  static const _shellHeightPrefsKey = 'pulsar.mobile.shellHeight';
+
+  final TerminalPool terminalPool = TerminalPool();
 
   List<HostConfig> _hosts = [HostConfig.demo];
+
+  /// Active single-host filter, or `null` when viewing all paired machines together.
   String? _selectedHostId;
+  bool _allHostsMode = false;
+
   SidebarDestination? _destination;
   List<PulsarSession> _sessions = [];
   List<PulsarSession> _archivedSessions = [];
@@ -21,6 +33,16 @@ class AppState extends ChangeNotifier {
   final Map<String, HostConnectionState> _connectionStates = {};
   final Map<String, PulsarTransport> _clients = {};
   final Map<String, String> _pendingTerminalText = {};
+
+  // Desktop-parity sidebar & tablet stage state
+  final Set<String> _collapsedProjects = {};
+  final Set<String> _shellOpenKeys = {};
+  bool _sidebarCompact = false;
+  bool _touchKeysCollapsed = false;
+  bool _railOpen = false;
+  int _railTab = 0; // 0 = Changes, 1 = Inbox
+  double _railWidth = 400.0;
+  double _shellHeight = 220.0;
 
   bool _isLoading = false;
   String? _errorMessage;
@@ -32,10 +54,12 @@ class AppState extends ChangeNotifier {
   Timer? _pollTimer;
 
   List<HostConfig> get hosts => List.unmodifiable(_hosts);
-  String? get selectedHostId => _selectedHostId;
+  String? get selectedHostId => _allHostsMode ? null : _selectedHostId;
+  bool get allHostsMode => _allHostsMode && _hosts.length > 1;
   SidebarDestination? get destination => _destination;
   List<PulsarSession> get sessions => List.unmodifiable(_sessions);
-  List<PulsarSession> get archivedSessions => List.unmodifiable(_archivedSessions);
+  List<PulsarSession> get archivedSessions =>
+      List.unmodifiable(_archivedSessions);
   List<PulsarMessage> get messages => List.unmodifiable(_messages);
   bool get isLoading => _isLoading;
   String? get errorMessage => _errorMessage;
@@ -44,14 +68,55 @@ class AppState extends ChangeNotifier {
   double get terminalFontSize => _terminalFontSize;
   ThemeMode get themeMode => _themeMode;
 
-  HostConfig? get selectedHost =>
-      _hosts.where((h) => h.id == _selectedHostId).firstOrNull;
+  bool get sidebarCompact => _sidebarCompact;
+  bool get touchKeysCollapsed => _touchKeysCollapsed;
+  bool get railOpen => _railOpen;
+  int get railTab => _railTab;
+  double get railWidth => _railWidth;
+  double get shellHeight => _shellHeight;
+  Set<String> get collapsedProjects => Set.unmodifiable(_collapsedProjects);
+
+  /// The selected host, or the first host when in unified all-hosts mode (used
+  /// as the default machine for starting a new session).
+  HostConfig? get selectedHost {
+    if (_selectedHostId != null) {
+      final found = _hosts.where((h) => h.id == _selectedHostId).firstOrNull;
+      if (found != null) return found;
+    }
+    return _hosts.firstOrNull;
+  }
+
+  HostConfig? hostById(String? id) {
+    if (id == null) return null;
+    return _hosts.where((h) => h.id == id).firstOrNull;
+  }
+
+  HostConfig? hostForSession(PulsarSession session) =>
+      hostById(session.hostId) ?? selectedHost;
+
+  HostConfig? hostForMessage(PulsarMessage msg) =>
+      hostById(msg.hostId) ?? selectedHost;
+
+  HostConfig? hostForDestination(SidebarDestination? dest) {
+    if (dest is SessionDestination) {
+      return hostById(dest.hostId) ??
+          hostById(findSession(dest.sessionName, hostId: dest.hostId)?.hostId) ??
+          selectedHost;
+    }
+    return selectedHost;
+  }
+
+  PulsarSession? findSession(String name, {String? hostId}) {
+    bool matches(PulsarSession s) =>
+        s.name == name && (hostId == null || s.hostId == null || s.hostId == hostId);
+    return _sessions.where(matches).firstOrNull ??
+        _archivedSessions.where(matches).firstOrNull;
+  }
 
   PulsarSession? get selectedSession {
     final dest = _destination;
     if (dest is! SessionDestination) return null;
-    return _sessions.where((s) => s.name == dest.sessionName).firstOrNull ??
-        _archivedSessions.where((s) => s.name == dest.sessionName).firstOrNull;
+    return findSession(dest.sessionName, hostId: dest.hostId);
   }
 
   List<PulsarSession> get waitingSessions =>
@@ -60,17 +125,22 @@ class AppState extends ChangeNotifier {
   List<PulsarMessage> get waitingMessages =>
       _messages.where((m) => m.isWaiting).toList();
 
-  List<String> get recentDirectories {
+  List<String> recentDirectoriesForHost(String? hostId) {
     final seen = <String>{};
     final out = <String>[];
     for (final s in [..._sessions, ..._archivedSessions]) {
-      final dir = (s.project != null && s.project!.isNotEmpty) ? s.project : s.dir;
+      if (hostId != null && s.hostId != null && s.hostId != hostId) continue;
+      final dir =
+          (s.project != null && s.project!.isNotEmpty) ? s.project : s.dir;
       if (dir != null && dir.isNotEmpty && seen.add(dir)) {
         out.add(dir);
       }
     }
     return out.take(6).toList();
   }
+
+  List<String> get recentDirectories =>
+      recentDirectoriesForHost(_allHostsMode ? null : _selectedHostId);
 
   HostConnectionState connectionStateFor(HostConfig host) {
     if (host.isDemo) return HostConnectionState.connected;
@@ -82,6 +152,16 @@ class AppState extends ChangeNotifier {
       host.id,
       () => host.isDemo ? DemoPulsarClient() : SSHPulsarClient(host),
     );
+  }
+
+  /// Registers a custom transport for a host (useful in tests and custom setups).
+  void registerTransport(HostConfig host, PulsarTransport transport) {
+    _clients.remove(host.id)?.dispose();
+    _clients[host.id] = transport;
+    if (!_hosts.any((h) => h.id == host.id)) {
+      _hosts = [..._hosts, host];
+    }
+    notifyListeners();
   }
 
   Future<void> init() async {
@@ -98,12 +178,24 @@ class AppState extends ChangeNotifier {
         _hosts = [HostConfig.demo];
       }
     }
-    _terminalFontSize = (prefs.getDouble(_fontSizePrefsKey) ?? 13.0).clamp(10.0, 19.0);
+    _terminalFontSize =
+        (prefs.getDouble(_fontSizePrefsKey) ?? 13.0).clamp(10.0, 19.0);
     _themeMode = switch (prefs.getString(_themeModePrefsKey)) {
       'dark' => ThemeMode.dark,
       'light' => ThemeMode.light,
       _ => ThemeMode.system,
     };
+    final collapsed = prefs.getStringList(_collapsedProjectsPrefsKey);
+    if (collapsed != null) {
+      _collapsedProjects
+        ..clear()
+        ..addAll(collapsed);
+    }
+    _sidebarCompact = prefs.getBool(_sidebarCompactPrefsKey) ?? false;
+    _touchKeysCollapsed = prefs.getBool(_touchKeysCollapsedPrefsKey) ?? false;
+    _railWidth = (prefs.getDouble(_railWidthPrefsKey) ?? 400.0).clamp(320.0, 560.0);
+    _shellHeight =
+        (prefs.getDouble(_shellHeightPrefsKey) ?? 220.0).clamp(140.0, 420.0);
     _selectedHostId ??= _hosts.first.id;
     notifyListeners();
     await refresh();
@@ -123,9 +215,20 @@ class AppState extends ChangeNotifier {
   }
 
   void selectHost(String hostId) {
-    if (_selectedHostId == hostId) return;
+    if (!_allHostsMode && _selectedHostId == hostId) return;
+    _allHostsMode = false;
     _selectedHostId = hostId;
     _destination = null;
+    _errorMessage = null;
+    terminalPool.markActiveAgent(null);
+    notifyListeners();
+    refresh();
+  }
+
+  void selectAllHosts() {
+    if (_hosts.length <= 1) return;
+    if (_allHostsMode) return;
+    _allHostsMode = true;
     _errorMessage = null;
     notifyListeners();
     refresh();
@@ -133,7 +236,134 @@ class AppState extends ChangeNotifier {
 
   void selectDestination(SidebarDestination? dest) {
     _destination = dest;
+    if (dest is SessionDestination) {
+      final host = hostForDestination(dest);
+      if (host != null) {
+        if (!_allHostsMode) _selectedHostId = host.id;
+        terminalPool.markActiveAgent(sessionPoolKey(host.id, dest.sessionName));
+      }
+    } else {
+      terminalPool.markActiveAgent(null);
+    }
     notifyListeners();
+  }
+
+  // MARK: - Tablet Layout & Sidebar Preferences
+
+  bool isProjectCollapsed(String groupKey) =>
+      _collapsedProjects.contains(groupKey);
+
+  Future<void> toggleProjectCollapsed(String groupKey) async {
+    if (!_collapsedProjects.remove(groupKey)) {
+      _collapsedProjects.add(groupKey);
+    }
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(
+      _collapsedProjectsPrefsKey,
+      _collapsedProjects.toList(),
+    );
+  }
+
+  Future<void> setAllProjectsCollapsed(
+    bool collapsed,
+    Iterable<String> groupKeys,
+  ) async {
+    if (collapsed) {
+      _collapsedProjects.addAll(groupKeys);
+    } else {
+      _collapsedProjects.clear();
+    }
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(
+      _collapsedProjectsPrefsKey,
+      _collapsedProjects.toList(),
+    );
+  }
+
+  Future<void> setSidebarCompact(bool compact) async {
+    if (_sidebarCompact == compact) return;
+    _sidebarCompact = compact;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_sidebarCompactPrefsKey, compact);
+  }
+
+  Future<void> toggleSidebarCompact() => setSidebarCompact(!_sidebarCompact);
+
+  Future<void> setTouchKeysCollapsed(bool collapsed) async {
+    if (_touchKeysCollapsed == collapsed) return;
+    _touchKeysCollapsed = collapsed;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_touchKeysCollapsedPrefsKey, collapsed);
+  }
+
+  Future<void> toggleTouchKeysCollapsed() =>
+      setTouchKeysCollapsed(!_touchKeysCollapsed);
+
+  void setRailOpen(bool open) {
+    if (_railOpen == open) return;
+    _railOpen = open;
+    notifyListeners();
+  }
+
+  void setRailTab(int tab) {
+    final clamped = tab.clamp(0, 1);
+    if (_railTab == clamped && _railOpen) return;
+    _railTab = clamped;
+    _railOpen = true;
+    notifyListeners();
+  }
+
+  void toggleRail({int? tab}) {
+    if (tab != null) {
+      if (_railOpen && _railTab == tab) {
+        _railOpen = false;
+      } else {
+        _railTab = tab.clamp(0, 1);
+        _railOpen = true;
+      }
+    } else {
+      _railOpen = !_railOpen;
+    }
+    notifyListeners();
+  }
+
+  Future<void> setRailWidth(double width) async {
+    final clamped = width.clamp(320.0, 560.0);
+    if ((_railWidth - clamped).abs() < 0.5) return;
+    _railWidth = clamped;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setDouble(_railWidthPrefsKey, clamped);
+  }
+
+  bool isShellOpen(String hostId, String sessionName) =>
+      _shellOpenKeys.contains(sessionPoolKey(hostId, sessionName));
+
+  void setShellOpen(String hostId, String sessionName, bool open) {
+    final key = sessionPoolKey(hostId, sessionName);
+    final changed = open ? _shellOpenKeys.add(key) : _shellOpenKeys.remove(key);
+    if (changed) notifyListeners();
+  }
+
+  void toggleShell(String hostId, String sessionName) {
+    final key = sessionPoolKey(hostId, sessionName);
+    if (!_shellOpenKeys.remove(key)) {
+      _shellOpenKeys.add(key);
+    }
+    notifyListeners();
+  }
+
+  Future<void> setShellHeight(double height) async {
+    final clamped = height.clamp(140.0, 420.0);
+    if ((_shellHeight - clamped).abs() < 0.5) return;
+    _shellHeight = clamped;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setDouble(_shellHeightPrefsKey, clamped);
   }
 
   Future<void> setTerminalFontSize(double size) async {
@@ -159,8 +389,11 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> refresh({bool silent = false}) async {
-    final host = selectedHost;
-    if (host == null) {
+    final targets = allHostsMode
+        ? List<HostConfig>.of(_hosts)
+        : [if (selectedHost != null) selectedHost!];
+
+    if (targets.isEmpty) {
       _sessions = [];
       _archivedSessions = [];
       _messages = [];
@@ -171,52 +404,80 @@ class AppState extends ChangeNotifier {
     if (!silent) {
       _isLoading = true;
       _errorMessage = null;
-      if (!host.isDemo) {
-        _connectionStates[host.id] = HostConnectionState.connecting;
+      for (final h in targets) {
+        if (!h.isDemo) {
+          _connectionStates[h.id] = HostConnectionState.connecting;
+        }
       }
       notifyListeners();
     }
 
-    final client = transportFor(host);
-    try {
-      final results = await Future.wait([
-        client.listSessions(),
-        client.listInbox(),
-      ]);
-      final allSessions = results[0] as List<PulsarSession>;
-      final allMessages = results[1] as List<PulsarMessage>;
+    final collectedSessions = <PulsarSession>[];
+    final collectedArchived = <PulsarSession>[];
+    final collectedMessages = <PulsarMessage>[];
+    String? firstError;
+    var anySuccess = false;
 
-      _sessions = allSessions.where((s) => !s.isArchived).toList()
-        ..sort((a, b) {
-          final p = a.sortPriority.compareTo(b.sortPriority);
-          if (p != 0) return p;
-          return (b.lastActive ?? 0).compareTo(a.lastActive ?? 0);
-        });
+    await Future.wait(targets.map((host) async {
+      final client = transportFor(host);
+      try {
+        final results = await Future.wait([
+          client.listSessions(),
+          client.listInbox(),
+        ]);
+        final rawSessions = results[0] as List<PulsarSession>;
+        final rawMessages = results[1] as List<PulsarMessage>;
 
-      _archivedSessions = allSessions.where((s) => s.isArchived).toList()
-        ..sort((a, b) => (b.archived ?? 0).compareTo(a.archived ?? 0));
+        for (final s in rawSessions) {
+          final tagged = s.copyWith(hostId: host.id, hostLabel: host.label);
+          if (tagged.isArchived) {
+            collectedArchived.add(tagged);
+          } else {
+            collectedSessions.add(tagged);
+          }
+        }
+        for (final m in rawMessages) {
+          if (!m.isDeleted) {
+            collectedMessages.add(
+              m.copyWith(hostId: host.id, hostLabel: host.label),
+            );
+          }
+        }
+        _connectionStates[host.id] = HostConnectionState.connected;
+        anySuccess = true;
+      } catch (e) {
+        final msg = _formatError(e);
+        _connectionStates[host.id] = HostConnectionState.failed(msg);
+        firstError ??= allHostsMode ? '${host.label}: $msg' : msg;
+      }
+    }));
 
-      _messages = allMessages.where((m) => !m.isDeleted).toList()
-        ..sort((a, b) => b.at.compareTo(a.at));
+    if (anySuccess) {
+      collectedSessions.sort((a, b) {
+        final p = a.sortPriority.compareTo(b.sortPriority);
+        if (p != 0) return p;
+        return (b.lastActive ?? 0).compareTo(a.lastActive ?? 0);
+      });
+      collectedArchived.sort((a, b) => (b.archived ?? 0).compareTo(a.archived ?? 0));
+      collectedMessages.sort((a, b) => b.at.compareTo(a.at));
 
-      _connectionStates[host.id] = HostConnectionState.connected;
-      _errorMessage = null;
+      _sessions = collectedSessions;
+      _archivedSessions = collectedArchived;
+      _messages = collectedMessages;
+      _errorMessage = firstError;
 
       final dest = _destination;
       if (dest is SessionDestination &&
-          !allSessions.any((s) => s.name == dest.sessionName)) {
+          findSession(dest.sessionName, hostId: dest.hostId) == null) {
         _destination = null;
+        terminalPool.markActiveAgent(null);
       }
-    } catch (e) {
-      final msg = _formatError(e);
-      _connectionStates[host.id] = HostConnectionState.failed(msg);
-      if (!silent) {
-        _errorMessage = msg;
-      }
-    } finally {
-      if (!silent) _isLoading = false;
-      notifyListeners();
+    } else if (firstError != null && !silent) {
+      _errorMessage = firstError;
     }
+
+    if (!silent) _isLoading = false;
+    notifyListeners();
   }
 
   static String _formatError(Object e) {
@@ -243,44 +504,62 @@ class AppState extends ChangeNotifier {
     PulsarHaptics.selection();
     final dest = _destination;
     if (dest is SessionDestination) {
-      final idx = waiting.indexWhere((s) => s.name == dest.sessionName);
+      final idx = waiting.indexWhere((s) =>
+          s.name == dest.sessionName &&
+          (dest.hostId == null || s.hostId == dest.hostId));
       if (idx != -1) {
-        _destination = SessionDestination(waiting[(idx + 1) % waiting.length].name);
-        notifyListeners();
+        final next = waiting[(idx + 1) % waiting.length];
+        selectDestination(SessionDestination(next.name, hostId: next.hostId));
         return;
       }
     }
-    _destination = SessionDestination(waiting.first.name);
-    notifyListeners();
+    final first = waiting.first;
+    selectDestination(SessionDestination(first.name, hostId: first.hostId));
   }
 
-  void queueTerminalPaste(String sessionName, String text) {
-    _pendingTerminalText[sessionName] = text;
-    _destination = SessionDestination(sessionName);
-    final label = _sessions
-            .where((s) => s.name == sessionName)
-            .firstOrNull
-            ?.displayTitle ??
-        sessionName;
+  String _pasteKey(String sessionName, {String? hostId}) =>
+      hostId != null ? sessionPoolKey(hostId, sessionName) : sessionName;
+
+  void queueTerminalPaste(String sessionName, String text, {String? hostId}) {
+    final effectiveHostId = hostId ?? findSession(sessionName)?.hostId;
+    _pendingTerminalText[_pasteKey(sessionName, hostId: effectiveHostId)] = text;
+    if (effectiveHostId == null) {
+      _pendingTerminalText[sessionName] = text;
+    }
+    _destination = SessionDestination(sessionName, hostId: effectiveHostId);
+    final label =
+        findSession(sessionName, hostId: effectiveHostId)?.displayTitle ??
+            sessionName;
     PulsarHaptics.heavy();
     showToast('Pasted into $label');
     notifyListeners();
   }
 
-  String? consumeTerminalPaste(String sessionName) {
+  String? consumeTerminalPaste(String sessionName, {String? hostId}) {
+    if (hostId != null) {
+      final exact =
+          _pendingTerminalText.remove(_pasteKey(sessionName, hostId: hostId));
+      if (exact != null) return exact;
+    }
     return _pendingTerminalText.remove(sessionName);
   }
 
-  bool hasPendingPaste(String sessionName) =>
-      _pendingTerminalText.containsKey(sessionName);
+  bool hasPendingPaste(String sessionName, {String? hostId}) {
+    if (hostId != null &&
+        _pendingTerminalText.containsKey(_pasteKey(sessionName, hostId: hostId))) {
+      return true;
+    }
+    return _pendingTerminalText.containsKey(sessionName);
+  }
 
   // MARK: - Mutations
 
   Future<void> stopSession(PulsarSession session) async {
-    final host = selectedHost;
+    final host = hostForSession(session);
     if (host == null) return;
     try {
       await transportFor(host).stopSession(session.name);
+      terminalPool.removeSession(host.id, session.name);
       PulsarHaptics.heavy();
       showToast('Stopped ${session.displayTitle}');
       await refresh(silent: true);
@@ -291,13 +570,17 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> archiveSession(PulsarSession session) async {
-    final host = selectedHost;
+    final host = hostForSession(session);
     if (host == null) return;
     try {
       await transportFor(host).archiveSession(session.name);
+      terminalPool.removeSession(host.id, session.name);
+      _shellOpenKeys.remove(sessionPoolKey(host.id, session.name));
       PulsarHaptics.tap();
       final dest = _destination;
-      if (dest is SessionDestination && dest.sessionName == session.name) {
+      if (dest is SessionDestination &&
+          dest.sessionName == session.name &&
+          (dest.hostId == null || dest.hostId == host.id)) {
         _destination = null;
       }
       showToast('Archived ${session.displayTitle}');
@@ -309,7 +592,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> unarchiveSession(PulsarSession session) async {
-    final host = selectedHost;
+    final host = hostForSession(session);
     if (host == null) return;
     try {
       await transportFor(host).unarchiveSession(session.name);
@@ -323,7 +606,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> renameSession(PulsarSession session, String title) async {
-    final host = selectedHost;
+    final host = hostForSession(session);
     if (host == null) return;
     try {
       await transportFor(host).renameSession(session.name, title);
@@ -336,11 +619,34 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  Future<void> markMessagesRead(List<String> ids, {required bool read}) async {
-    final host = selectedHost;
-    if (host == null || ids.isEmpty) return;
+  Future<bool> revertFile({
+    required HostConfig host,
+    required PulsarSession session,
+    required String path,
+  }) async {
     try {
-      await transportFor(host).markMessagesRead(ids, read: read);
+      await transportFor(host).revertFile(session: session.name, path: path);
+      PulsarHaptics.heavy();
+      final fileName = path.split('/').last;
+      showToast('Reverted $fileName');
+      await refresh(silent: true);
+      return true;
+    } catch (e) {
+      showToast('Could not revert file: ${_formatError(e)}', isError: true);
+      return false;
+    }
+  }
+
+  Future<void> markMessagesRead(
+    List<String> ids, {
+    required bool read,
+    HostConfig? hostOverride,
+  }) async {
+    if (ids.isEmpty) return;
+    final byHost = _groupMessageIdsByHost(ids, hostOverride: hostOverride);
+    try {
+      await Future.wait(byHost.entries.map((entry) =>
+          transportFor(entry.key).markMessagesRead(entry.value, read: read)));
       PulsarHaptics.tap();
       await refresh(silent: true);
     } catch (e) {
@@ -349,22 +655,44 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  Future<void> deleteMessages(List<String> ids) async {
-    final host = selectedHost;
-    if (host == null || ids.isEmpty) return;
+  Future<void> deleteMessages(
+    List<String> ids, {
+    HostConfig? hostOverride,
+  }) async {
+    if (ids.isEmpty) return;
+    final byHost = _groupMessageIdsByHost(ids, hostOverride: hostOverride);
     try {
-      await transportFor(host).deleteMessages(ids);
+      await Future.wait(byHost.entries
+          .map((entry) => transportFor(entry.key).deleteMessages(entry.value)));
       PulsarHaptics.tap();
-      showToast(ids.length == 1 ? 'Moved to Trash' : 'Moved ${ids.length} to Trash');
+      showToast(
+        ids.length == 1 ? 'Moved to Trash' : 'Moved ${ids.length} to Trash',
+      );
       await refresh(silent: true);
     } catch (e) {
       _errorMessage = e.toString();
       notifyListeners();
     }
+  }
+
+  Map<HostConfig, List<String>> _groupMessageIdsByHost(
+    List<String> ids, {
+    HostConfig? hostOverride,
+  }) {
+    if (hostOverride != null) return {hostOverride: ids};
+    final out = <HostConfig, List<String>>{};
+    for (final id in ids) {
+      final msg = _messages.where((m) => m.id == id).firstOrNull;
+      final host = (msg != null ? hostForMessage(msg) : null) ?? selectedHost;
+      if (host != null) {
+        out.putIfAbsent(host, () => []).add(id);
+      }
+    }
+    return out;
   }
 
   Future<void> takeAndPasteMessage(PulsarMessage msg) async {
-    final host = selectedHost;
+    final host = hostForMessage(msg);
     if (host == null) return;
     try {
       final formatted = await transportFor(host).takeMessage(
@@ -372,7 +700,7 @@ class AppState extends ChangeNotifier {
         id: msg.id,
       );
       final payload = formatted.trim().isEmpty ? msg.text : formatted;
-      queueTerminalPaste(msg.to, payload);
+      queueTerminalPaste(msg.to, payload, hostId: host.id);
       await refresh(silent: true);
     } catch (e) {
       _errorMessage = e.toString();
@@ -389,9 +717,11 @@ class AppState extends ChangeNotifier {
     } else {
       _hosts = [..._hosts, host];
     }
+    terminalPool.removeHost(host.id);
     _clients.remove(host.id)?.dispose();
     _connectionStates[host.id] = HostConnectionState.idle;
     _selectedHostId = host.id;
+    if (_hosts.length <= 1) _allHostsMode = false;
     _destination = null;
     notifyListeners();
     await _persistHosts();
@@ -401,8 +731,10 @@ class AppState extends ChangeNotifier {
   Future<void> deleteHost(HostConfig host) async {
     if (host.isDemo) return;
     _hosts = _hosts.where((h) => h.id != host.id).toList();
+    terminalPool.removeHost(host.id);
     _clients.remove(host.id)?.dispose();
     _connectionStates.remove(host.id);
+    if (_hosts.length <= 1) _allHostsMode = false;
     if (_selectedHostId == host.id) {
       _selectedHostId = _hosts.firstOrNull?.id;
       _destination = null;
@@ -424,6 +756,7 @@ class AppState extends ChangeNotifier {
   void dispose() {
     _toastTimer?.cancel();
     _pollTimer?.cancel();
+    terminalPool.dispose();
     for (final c in _clients.values) {
       c.dispose();
     }

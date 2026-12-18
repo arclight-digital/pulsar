@@ -51,8 +51,18 @@ abstract class PulsarTransport {
   Future<void> archiveSession(String name);
   Future<void> unarchiveSession(String name);
   Future<void> renameSession(String name, String title);
+  Future<void> revertFile({required String session, required String path});
+  Future<void> setViewVisibility({required String viewTag, required bool shown});
   Future<TerminalStreamHandle> attachTerminal({
     required String session,
+    required int cols,
+    required int rows,
+    String? viewTag,
+    required void Function(Uint8List data) onOutput,
+    required void Function() onClose,
+  });
+  Future<TerminalStreamHandle> openShell({
+    required String directory,
     required int cols,
     required int rows,
     required void Function(Uint8List data) onOutput,
@@ -252,10 +262,37 @@ class SSHPulsarClient implements PulsarTransport {
   }
 
   @override
+  Future<void> revertFile({
+    required String session,
+    required String path,
+  }) async {
+    await _exec(
+      '/usr/bin/pulsar agent undo ${_shellQuote(session)} --file ${_shellQuote(path)}',
+    );
+  }
+
+  @override
+  Future<void> setViewVisibility({
+    required String viewTag,
+    required bool shown,
+  }) async {
+    if (viewTag.isEmpty) return;
+    final state = shown ? 'shown' : 'hidden';
+    try {
+      await _exec(
+        '/usr/bin/pulsar agent sizes --view ${_shellQuote(viewTag)} $state',
+      );
+    } catch (_) {
+      // Best-effort: older Pulsar hosts ignore unknown view flags safely.
+    }
+  }
+
+  @override
   Future<TerminalStreamHandle> attachTerminal({
     required String session,
     required int cols,
     required int rows,
+    String? viewTag,
     required void Function(Uint8List data) onOutput,
     required void Function() onClose,
   }) async {
@@ -278,11 +315,63 @@ class SSHPulsarClient implements PulsarTransport {
 
     // Attach via Pulsar's app view mode (PULSAR_AGENT_VIEW=1): creates a
     // grouped tmux view with `status off`, `prefix None`, and
-    // `destroy-unattached on`, matching desktop Pulsar Agents.
+    // `destroy-unattached on`, matching desktop Pulsar Agents. When viewTag is
+    // provided, the host marks hidden pooled views `ignore-size`.
+    final tagEnv = (viewTag != null && viewTag.isNotEmpty)
+        ? ' PULSAR_AGENT_VIEW_TAG=${_shellQuote(viewTag)}'
+        : '';
     shell.write(
       Uint8List.fromList(
         utf8.encode(
-          'exec env -u TMUX PULSAR_AGENT_VIEW=1 PULSAR_AGENT_VIEW_MOUSE=off TERM_PROGRAM=pulsar-agents /usr/bin/pulsar agent attach ${_shellQuote(session)}\n',
+          'exec env -u TMUX PULSAR_AGENT_VIEW=1 PULSAR_AGENT_VIEW_MOUSE=off$tagEnv TERM_PROGRAM=pulsar-agents /usr/bin/pulsar agent attach ${_shellQuote(session)}\n',
+        ),
+      ),
+    );
+
+    return TerminalStreamHandle(
+      send: (data) => shell.write(data),
+      resize: (newCols, newRows) => shell.resizeTerminal(
+        newCols.clamp(20, 400),
+        newRows.clamp(6, 200),
+      ),
+      close: () async {
+        await outSub.cancel();
+        await errSub.cancel();
+        shell.close();
+      },
+    );
+  }
+
+  @override
+  Future<TerminalStreamHandle> openShell({
+    required String directory,
+    required int cols,
+    required int rows,
+    required void Function(Uint8List data) onOutput,
+    required void Function() onClose,
+  }) async {
+    final ssh = await _ensureConnected();
+    final shell = await ssh.shell(
+      pty: SSHPtyConfig(
+        type: 'xterm-256color',
+        width: cols.clamp(40, 400),
+        height: rows.clamp(6, 200),
+      ),
+    );
+
+    final outSub = shell.stdout.listen(onOutput);
+    final errSub = shell.stderr.listen(onOutput);
+    shell.done.whenComplete(() {
+      outSub.cancel();
+      errSub.cancel();
+      onClose();
+    });
+
+    final targetDir = directory.trim().isEmpty ? '~' : directory.trim();
+    shell.write(
+      Uint8List.fromList(
+        utf8.encode(
+          'cd ${_shellPath(targetDir)} 2>/dev/null; clear; exec "\${SHELL:-/bin/bash}" -l\n',
         ),
       ),
     );
@@ -323,6 +412,8 @@ String _shellPath(String path) {
 class DemoPulsarClient implements PulsarTransport {
   late List<PulsarSession> _sessions;
   late List<PulsarMessage> _messages;
+  final Set<String> _revertedFiles = {};
+  final Map<String, bool> viewVisibilityLog = {};
 
   DemoPulsarClient() {
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
@@ -411,8 +502,10 @@ class DemoPulsarClient implements PulsarTransport {
 
   @override
   Future<String> fetchDiff(String session, {required bool lastTurnOnly}) async {
-    return '''
-diff --git a/system_files.rpi/usr/share/glib-2.0/schemas/zz1-pulsar-theme.gschema.override b/system_files.rpi/usr/share/glib-2.0/schemas/zz1-pulsar-theme.gschema.override
+    final chunks = <(String, String)>[
+      (
+        'system_files.rpi/usr/share/glib-2.0/schemas/zz1-pulsar-theme.gschema.override',
+        '''diff --git a/system_files.rpi/usr/share/glib-2.0/schemas/zz1-pulsar-theme.gschema.override b/system_files.rpi/usr/share/glib-2.0/schemas/zz1-pulsar-theme.gschema.override
 --- a/system_files.rpi/usr/share/glib-2.0/schemas/zz1-pulsar-theme.gschema.override
 +++ b/system_files.rpi/usr/share/glib-2.0/schemas/zz1-pulsar-theme.gschema.override
 @@ -1,6 +1,11 @@
@@ -424,7 +517,11 @@ diff --git a/system_files.rpi/usr/share/glib-2.0/schemas/zz1-pulsar-theme.gschem
 +glass=false
 +window-glass=false
 +lighting=false
-diff --git a/rust/pulsar-cli/src/pair.rs b/rust/pulsar-cli/src/pair.rs
+''',
+      ),
+      (
+        'rust/pulsar-cli/src/pair.rs',
+        '''diff --git a/rust/pulsar-cli/src/pair.rs b/rust/pulsar-cli/src/pair.rs
 --- a/rust/pulsar-cli/src/pair.rs
 +++ b/rust/pulsar-cli/src/pair.rs
 @@ -42,6 +42,9 @@ pub fn pair_code_uri(code: &PairPayload) -> String {
@@ -437,7 +534,16 @@ diff --git a/rust/pulsar-cli/src/pair.rs b/rust/pulsar-cli/src/pair.rs
      ];
      format!("pulsar-pair://v1?{}", encode_query(&q))
  }
-''';
+''',
+      ),
+    ];
+    final buf = StringBuffer();
+    for (final (path, chunk) in chunks) {
+      if (!_revertedFiles.contains('$session::$path')) {
+        buf.write(chunk);
+      }
+    }
+    return buf.toString();
   }
 
   @override
@@ -565,10 +671,27 @@ diff --git a/rust/pulsar-cli/src/pair.rs b/rust/pulsar-cli/src/pair.rs
   }
 
   @override
+  Future<void> revertFile({
+    required String session,
+    required String path,
+  }) async {
+    _revertedFiles.add('$session::$path');
+  }
+
+  @override
+  Future<void> setViewVisibility({
+    required String viewTag,
+    required bool shown,
+  }) async {
+    viewVisibilityLog[viewTag] = shown;
+  }
+
+  @override
   Future<TerminalStreamHandle> attachTerminal({
     required String session,
     required int cols,
     required int rows,
+    String? viewTag,
     required void Function(Uint8List data) onOutput,
     required void Function() onClose,
   }) async {
@@ -595,6 +718,37 @@ diff --git a/rust/pulsar-cli/src/pair.rs b/rust/pulsar-cli/src/pair.rs
           final echo = cleaned.isEmpty ? '' : '$cleaned\r\n';
           onOutput(Uint8List.fromList(
             utf8.encode('$echo\x1B[32m[demo]\x1B[0m sent to $session.\r\n> '),
+          ));
+        } else {
+          onOutput(data);
+        }
+      },
+      resize: (_, __) {},
+      close: () async => onClose(),
+    );
+  }
+
+  @override
+  Future<TerminalStreamHandle> openShell({
+    required String directory,
+    required int cols,
+    required int rows,
+    required void Function(Uint8List data) onOutput,
+    required void Function() onClose,
+  }) async {
+    final folder = directory.split('/').where((p) => p.isNotEmpty).lastOrNull ?? '~';
+    final banner =
+        '\x1B[1;34mdemo@pulsar\x1B[0m:\x1B[36m$folder\x1B[0m\$ ';
+    scheduleMicrotask(() => onOutput(Uint8List.fromList(utf8.encode(banner))));
+
+    return TerminalStreamHandle(
+      send: (data) {
+        final str = utf8.decode(data, allowMalformed: true);
+        if (str.contains('\r') || str.contains('\n')) {
+          final cmd = str.replaceAll('\r', '').replaceAll('\n', '');
+          final out = cmd.isEmpty ? '\r\n' : '$cmd\r\n';
+          onOutput(Uint8List.fromList(
+            utf8.encode('$out\x1B[1;34mdemo@pulsar\x1B[0m:\x1B[36m$folder\x1B[0m\$ '),
           ));
         } else {
           onOutput(data);

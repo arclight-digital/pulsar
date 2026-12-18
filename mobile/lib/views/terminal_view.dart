@@ -42,7 +42,11 @@ class TerminalControllerBridge extends ChangeNotifier {
   bool get ctrlArmed => _ctrlArmed;
   bool get altArmed => _altArmed;
 
-  Future<void> connect(PulsarTransport transport, String sessionName) async {
+  Future<void> connect(
+    PulsarTransport transport,
+    String sessionName, {
+    String? viewTag,
+  }) async {
     if (_connecting || _disposed) return;
     _connecting = true;
     _setStatus(TerminalConnectionStatus.connecting);
@@ -52,6 +56,7 @@ class TerminalControllerBridge extends ChangeNotifier {
         session: sessionName,
         cols: _cols.clamp(40, 400),
         rows: _rows.clamp(12, 200),
+        viewTag: viewTag,
         onOutput: (bytes) {
           if (_disposed) return;
           terminal.write(utf8.decode(bytes, allowMalformed: true));
@@ -70,6 +75,44 @@ class TerminalControllerBridge extends ChangeNotifier {
     } catch (e) {
       if (!_disposed) {
         terminal.write('\r\n[connection failed: $e]\r\n');
+        _setStatus(TerminalConnectionStatus.disconnected);
+      }
+    } finally {
+      _connecting = false;
+    }
+  }
+
+  Future<void> connectShell(
+    PulsarTransport transport,
+    String directory,
+  ) async {
+    if (_connecting || _disposed) return;
+    _connecting = true;
+    _setStatus(TerminalConnectionStatus.connecting);
+    try {
+      await disconnect(resetStatus: false);
+      final stream = await transport.openShell(
+        directory: directory,
+        cols: _cols.clamp(40, 400),
+        rows: _rows.clamp(6, 200),
+        onOutput: (bytes) {
+          if (_disposed) return;
+          terminal.write(utf8.decode(bytes, allowMalformed: true));
+        },
+        onClose: () {
+          if (_disposed) return;
+          _setStatus(TerminalConnectionStatus.disconnected);
+        },
+      );
+      if (_disposed) {
+        await stream.close();
+        return;
+      }
+      _handle = stream;
+      _setStatus(TerminalConnectionStatus.connected);
+    } catch (e) {
+      if (!_disposed) {
+        terminal.write('\r\n[shell failed: $e]\r\n');
         _setStatus(TerminalConnectionStatus.disconnected);
       }
     } finally {
@@ -224,6 +267,17 @@ class PulsarTerminalPane extends StatefulWidget {
   final int unreadMessages;
   final VoidCallback? onOpenChanges;
   final VoidCallback? onOpenInbox;
+  final VoidCallback? onToggleShell;
+  final bool shellOpen;
+  final bool railOpen;
+  final int railTab;
+  final bool tabletMode;
+
+  /// Optional pooled bridge owned by `AppState.terminalPool`. When supplied,
+  /// this pane reuses the live terminal without disconnecting on unmount.
+  final TerminalControllerBridge? externalBridge;
+  final String? viewTag;
+  final VoidCallback? onReconnectExternal;
 
   const PulsarTerminalPane({
     super.key,
@@ -234,6 +288,14 @@ class PulsarTerminalPane extends StatefulWidget {
     this.unreadMessages = 0,
     this.onOpenChanges,
     this.onOpenInbox,
+    this.onToggleShell,
+    this.shellOpen = false,
+    this.railOpen = false,
+    this.railTab = 0,
+    this.tabletMode = false,
+    this.externalBridge,
+    this.viewTag,
+    this.onReconnectExternal,
   });
 
   @override
@@ -242,7 +304,8 @@ class PulsarTerminalPane extends StatefulWidget {
 
 class _PulsarTerminalPaneState extends State<PulsarTerminalPane>
     with WidgetsBindingObserver {
-  late final TerminalControllerBridge _bridge;
+  late TerminalControllerBridge _bridge;
+  bool _ownsBridge = false;
 
   String get _sessionName => widget.session.name;
 
@@ -250,10 +313,39 @@ class _PulsarTerminalPaneState extends State<PulsarTerminalPane>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _bridge = TerminalControllerBridge();
-    _bridge.addListener(_onBridgeChange);
+    _attachBridge(widget.externalBridge);
     widget.appState.addListener(_deliverPendingPaste);
-    _bridge.connect(widget.transport, _sessionName);
+  }
+
+  void _attachBridge(TerminalControllerBridge? external) {
+    if (external != null) {
+      _bridge = external;
+      _ownsBridge = false;
+      _bridge.addListener(_onBridgeChange);
+      if (_bridge.status == TerminalConnectionStatus.connected) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _deliverPendingPaste();
+        });
+      }
+    } else {
+      _bridge = TerminalControllerBridge();
+      _ownsBridge = true;
+      _bridge.addListener(_onBridgeChange);
+      _bridge.connect(widget.transport, _sessionName, viewTag: widget.viewTag);
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant PulsarTerminalPane oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.externalBridge != widget.externalBridge) {
+      _bridge.removeListener(_onBridgeChange);
+      if (_ownsBridge) _bridge.dispose();
+      _attachBridge(widget.externalBridge);
+    } else if (oldWidget.session.name != widget.session.name ||
+        oldWidget.host.id != widget.host.id) {
+      _deliverPendingPaste();
+    }
   }
 
   void _onBridgeChange() {
@@ -264,7 +356,10 @@ class _PulsarTerminalPaneState extends State<PulsarTerminalPane>
 
   void _deliverPendingPaste() {
     if (_bridge.status != TerminalConnectionStatus.connected) return;
-    final pending = widget.appState.consumeTerminalPaste(_sessionName);
+    final pending = widget.appState.consumeTerminalPaste(
+      _sessionName,
+      hostId: widget.host.id,
+    );
     if (pending != null && pending.isNotEmpty) {
       _bridge.sendPaste(pending);
     }
@@ -274,7 +369,11 @@ class _PulsarTerminalPaneState extends State<PulsarTerminalPane>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed &&
         _bridge.status == TerminalConnectionStatus.disconnected) {
-      _bridge.connect(widget.transport, _sessionName);
+      if (widget.onReconnectExternal != null) {
+        widget.onReconnectExternal!();
+      } else {
+        _bridge.connect(widget.transport, _sessionName, viewTag: widget.viewTag);
+      }
     }
   }
 
@@ -283,7 +382,9 @@ class _PulsarTerminalPaneState extends State<PulsarTerminalPane>
     WidgetsBinding.instance.removeObserver(this);
     widget.appState.removeListener(_deliverPendingPaste);
     _bridge.removeListener(_onBridgeChange);
-    _bridge.dispose();
+    if (_ownsBridge) {
+      _bridge.dispose();
+    }
     super.dispose();
   }
 
@@ -308,8 +409,8 @@ class _PulsarTerminalPaneState extends State<PulsarTerminalPane>
                   autofocus: false,
                   deleteDetection: true,
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 6,
-                    vertical: 4,
+                    horizontal: 8,
+                    vertical: 6,
                   ),
                 );
               },
@@ -322,15 +423,31 @@ class _PulsarTerminalPaneState extends State<PulsarTerminalPane>
               session: widget.session,
               connectionStatus: _bridge.status,
               unreadMessages: widget.unreadMessages,
-              onReconnect: () => _bridge.connect(widget.transport, _sessionName),
+              onReconnect: () {
+                if (widget.onReconnectExternal != null) {
+                  widget.onReconnectExternal!();
+                } else {
+                  _bridge.connect(
+                    widget.transport,
+                    _sessionName,
+                    viewTag: widget.viewTag,
+                  );
+                }
+              },
               onOpenChanges: widget.onOpenChanges,
               onOpenInbox: widget.onOpenInbox,
+              onToggleShell: widget.onToggleShell,
+              shellOpen: widget.shellOpen,
+              railOpen: widget.railOpen,
+              railTab: widget.railTab,
+              tabletMode: widget.tabletMode,
             ),
           ),
           TerminalAccessoryBar(
             sessionName: widget.session.displayTitle,
             bridge: _bridge,
             appState: widget.appState,
+            tabletMode: widget.tabletMode,
           ),
         ],
       ),

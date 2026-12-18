@@ -125,14 +125,28 @@ final class InboxDestination extends SidebarDestination {
 
 final class SessionDestination extends SidebarDestination {
   final String sessionName;
-  const SessionDestination(this.sessionName);
+  final String? hostId;
+
+  const SessionDestination(this.sessionName, {this.hostId});
 
   @override
   bool operator ==(Object other) =>
-      other is SessionDestination && other.sessionName == sessionName;
+      other is SessionDestination &&
+      other.sessionName == sessionName &&
+      other.hostId == hostId;
 
   @override
-  int get hashCode => sessionName.hashCode;
+  int get hashCode => Object.hash(sessionName, hostId);
+}
+
+final class LauncherDestination extends SidebarDestination {
+  const LauncherDestination();
+
+  @override
+  bool operator ==(Object other) => other is LauncherDestination;
+
+  @override
+  int get hashCode => 2;
 }
 
 // MARK: - Session Usage & Session
@@ -289,6 +303,8 @@ class PulsarSession {
   final String? icon;
   final String? account;
   final int staged;
+  final String? hostId;
+  final String? hostLabel;
 
   const PulsarSession({
     required this.name,
@@ -310,6 +326,8 @@ class PulsarSession {
     this.icon,
     this.account,
     this.staged = 0,
+    this.hostId,
+    this.hostLabel,
   });
 
   factory PulsarSession.fromJson(Map<String, dynamic> json) {
@@ -397,6 +415,9 @@ class PulsarSession {
     int? exited,
     bool clearExited = false,
     int? staged,
+    int? snapshots,
+    String? hostId,
+    String? hostLabel,
   }) {
     return PulsarSession(
       name: name,
@@ -407,7 +428,7 @@ class PulsarSession {
       dir: dir,
       worktreeOf: worktreeOf,
       conversation: conversation,
-      snapshots: snapshots,
+      snapshots: snapshots ?? this.snapshots,
       usage: usage,
       archived: clearArchived ? null : (archived ?? this.archived),
       title: clearTitle ? null : (title ?? this.title),
@@ -418,6 +439,8 @@ class PulsarSession {
       icon: icon,
       account: account,
       staged: staged ?? this.staged,
+      hostId: hostId ?? this.hostId,
+      hostLabel: hostLabel ?? this.hostLabel,
     );
   }
 }
@@ -436,6 +459,8 @@ class PulsarMessage {
   final bool? announce;
   final bool read;
   final int? deleted;
+  final String? hostId;
+  final String? hostLabel;
 
   const PulsarMessage({
     required this.id,
@@ -449,6 +474,8 @@ class PulsarMessage {
     this.announce,
     required this.read,
     this.deleted,
+    this.hostId,
+    this.hostLabel,
   });
 
   factory PulsarMessage.fromJson(Map<String, dynamic> json) {
@@ -472,7 +499,12 @@ class PulsarMessage {
   bool get isWaiting => !read && !isDeleted;
   String get senderLabel => from.isEmpty ? 'you' : from;
 
-  PulsarMessage copyWith({bool? read, int? deleted}) {
+  PulsarMessage copyWith({
+    bool? read,
+    int? deleted,
+    String? hostId,
+    String? hostLabel,
+  }) {
     return PulsarMessage(
       id: id,
       at: at,
@@ -485,6 +517,8 @@ class PulsarMessage {
       announce: announce,
       read: read ?? this.read,
       deleted: deleted ?? this.deleted,
+      hostId: hostId ?? this.hostId,
+      hostLabel: hostLabel ?? this.hostLabel,
     );
   }
 }
@@ -657,7 +691,7 @@ abstract final class UnifiedDiffParser {
   }
 }
 
-/// Formats relative time concisely ("just now", "2m", "3h", "4d").
+/// Formats relative time concisely ("just now", "2m ago", "3h ago", "4d ago").
 String formatRelativeTime(DateTime date, {DateTime? now}) {
   final diff = (now ?? DateTime.now()).difference(date);
   if (diff.inSeconds < 45) return 'just now';
@@ -665,3 +699,23 @@ String formatRelativeTime(DateTime date, {DateTime? now}) {
   if (diff.inHours < 24) return '${diff.inHours}h ago';
   return '${diff.inDays}d ago';
 }
+
+/// Formats session elapsed duration matching desktop Agents ("11 min", "2 hr").
+String? formatElapsedSince(int? epochSeconds, {DateTime? now}) {
+  if (epochSeconds == null || epochSeconds <= 0) return null;
+  final started = DateTime.fromMillisecondsSinceEpoch(epochSeconds * 1000);
+  final diff = (now ?? DateTime.now()).difference(started);
+  if (diff.isNegative) return null;
+  if (diff.inSeconds < 60) return '< 1 min';
+  if (diff.inMinutes < 60) return '${diff.inMinutes} min';
+  if (diff.inHours < 24) return '${diff.inHours} hr';
+  return '${diff.inDays} d';
+}
+
+/// Canonical compound key identifying a session across paired hosts.
+String sessionPoolKey(String hostId, String sessionName) =>
+    '$hostId::$sessionName';
+
+/// Canonical compound key identifying a session's integrated bottom shell.
+String shellPoolKey(String hostId, String sessionName) =>
+    'shell::$hostId::$sessionName';

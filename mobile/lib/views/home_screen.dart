@@ -28,6 +28,7 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   final _searchController = TextEditingController();
+  final _searchFocus = FocusNode();
   String _searchQuery = '';
   bool _showArchived = false;
 
@@ -59,10 +60,33 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void dispose() {
     _searchController.dispose();
+    _searchFocus.dispose();
     super.dispose();
   }
 
+  bool _isWide(BuildContext context) => MediaQuery.sizeOf(context).width >= 760;
+
   Future<void> _openHostEditor({HostConfig? existing, String? initialCode}) async {
+    if (_isWide(context)) {
+      await showDialog<void>(
+        context: context,
+        builder: (_) => Dialog(
+          backgroundColor: Colors.transparent,
+          insetPadding: const EdgeInsets.all(24),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 520, maxHeight: 680),
+            child: HostEditorSheet(
+              appState: widget.appState,
+              existing: existing,
+              initialCode: initialCode,
+              asDialog: true,
+            ),
+          ),
+        ),
+      );
+      return;
+    }
+
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -79,6 +103,11 @@ class _HomeScreenState extends State<HomeScreen> {
     final host = widget.appState.selectedHost;
     if (host == null) return;
     PulsarHaptics.tap();
+    if (_isWide(context)) {
+      widget.appState.selectDestination(const LauncherDestination());
+      return;
+    }
+
     final created = await showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
@@ -86,33 +115,47 @@ class _HomeScreenState extends State<HomeScreen> {
       builder: (_) => NewSessionSheet(appState: widget.appState, host: host),
     );
     if (created != null && mounted) {
-      _openDestination(SessionDestination(created), isWide: _isWide(context));
-    }
-  }
-
-  bool _isWide(BuildContext context) => MediaQuery.sizeOf(context).width >= 760;
-
-  void _openDestination(SidebarDestination dest, {required bool isWide}) {
-    widget.appState.selectDestination(dest);
-    if (!isWide) {
-      final host = widget.appState.selectedHost;
-      if (host == null) return;
-      Navigator.of(context).push(
-        MaterialPageRoute<void>(
-          builder: (_) => dest is InboxDestination
-              ? GlobalInboxScreen(appState: widget.appState, host: host)
-              : SessionDetailScreen(
-                  appState: widget.appState,
-                  host: host,
-                  sessionName: (dest as SessionDestination).sessionName,
-                ),
-        ),
+      _openDestination(
+        SessionDestination(created, hostId: host.id),
+        isWide: _isWide(context),
       );
     }
   }
 
+  void _openDestination(SidebarDestination dest, {required bool isWide}) {
+    widget.appState.selectDestination(dest);
+    if (!isWide) {
+      if (dest is InboxDestination) {
+        final host = widget.appState.allHostsMode
+            ? null
+            : widget.appState.selectedHost;
+        Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => GlobalInboxScreen(
+              appState: widget.appState,
+              host: host,
+            ),
+          ),
+        );
+      } else if (dest is SessionDestination) {
+        final host = widget.appState.hostForDestination(dest);
+        if (host == null) return;
+        Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => SessionDetailScreen(
+              appState: widget.appState,
+              host: host,
+              sessionName: dest.sessionName,
+            ),
+          ),
+        );
+      }
+    }
+  }
+
   Future<void> _promptRename(PulsarSession session) async {
-    final controller = TextEditingController(text: session.title ?? session.name);
+    final controller =
+        TextEditingController(text: session.title ?? session.name);
     final result = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -143,6 +186,129 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  void _focusSearch() {
+    if (widget.appState.sidebarCompact) {
+      widget.appState.setSidebarCompact(false);
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _searchFocus.requestFocus();
+    });
+  }
+
+  void _toggleActiveShell() {
+    final dest = widget.appState.destination;
+    if (dest is! SessionDestination) return;
+    final host = widget.appState.hostForDestination(dest);
+    if (host == null) return;
+    widget.appState.toggleShell(host.id, dest.sessionName);
+  }
+
+  void _toggleActiveRail() {
+    if (widget.appState.destination is! SessionDestination) return;
+    widget.appState.toggleRail();
+  }
+
+  Map<ShortcutActivator, VoidCallback> _tabletShortcuts() {
+    final state = widget.appState;
+    return {
+      // Changes / Inbox rail
+      const SingleActivator(
+        LogicalKeyboardKey.keyD,
+        meta: true,
+        shift: true,
+      ): _toggleActiveRail,
+      const SingleActivator(
+        LogicalKeyboardKey.keyD,
+        control: true,
+        shift: true,
+      ): _toggleActiveRail,
+
+      // Compact sidebar toggle
+      const SingleActivator(LogicalKeyboardKey.keyB, meta: true): () =>
+          state.toggleSidebarCompact(),
+      const SingleActivator(
+        LogicalKeyboardKey.keyB,
+        control: true,
+        shift: true,
+      ): () => state.toggleSidebarCompact(),
+
+      // Search focus
+      const SingleActivator(LogicalKeyboardKey.keyK, meta: true): _focusSearch,
+      const SingleActivator(
+        LogicalKeyboardKey.keyK,
+        control: true,
+        shift: true,
+      ): _focusSearch,
+
+      // Inline New Session launcher
+      const SingleActivator(LogicalKeyboardKey.keyN, meta: true): () {
+        if (state.selectedHost != null) {
+          state.selectDestination(const LauncherDestination());
+        }
+      },
+      const SingleActivator(
+        LogicalKeyboardKey.keyN,
+        control: true,
+        shift: true,
+      ): () {
+        if (state.selectedHost != null) {
+          state.selectDestination(const LauncherDestination());
+        }
+      },
+
+      // Global Inbox
+      const SingleActivator(LogicalKeyboardKey.keyI, meta: true): () =>
+          state.selectDestination(const InboxDestination()),
+      const SingleActivator(
+        LogicalKeyboardKey.keyI,
+        control: true,
+        shift: true,
+      ): () => state.selectDestination(const InboxDestination()),
+
+      // Integrated bottom shell split
+      const SingleActivator(LogicalKeyboardKey.backquote, meta: true):
+          _toggleActiveShell,
+      const SingleActivator(LogicalKeyboardKey.backquote, control: true):
+          _toggleActiveShell,
+
+      // Terminal text zoom
+      const SingleActivator(LogicalKeyboardKey.equal, meta: true): () =>
+          state.setTerminalFontSize(state.terminalFontSize + 1),
+      const SingleActivator(LogicalKeyboardKey.equal, control: true): () =>
+          state.setTerminalFontSize(state.terminalFontSize + 1),
+      const SingleActivator(LogicalKeyboardKey.minus, meta: true): () =>
+          state.setTerminalFontSize(state.terminalFontSize - 1),
+      const SingleActivator(LogicalKeyboardKey.minus, control: true): () =>
+          state.setTerminalFontSize(state.terminalFontSize - 1),
+      const SingleActivator(LogicalKeyboardKey.digit0, meta: true): () =>
+          state.setTerminalFontSize(13.0),
+      const SingleActivator(LogicalKeyboardKey.digit0, control: true): () =>
+          state.setTerminalFontSize(13.0),
+    };
+  }
+
+  String _groupKeyFor(PulsarSession session, {required bool multiHost}) {
+    if (multiHost && session.hostId != null) {
+      return '${session.hostId}::${session.projectName}';
+    }
+    return session.projectName;
+  }
+
+  String _groupTitleFor(PulsarSession session, {required bool multiHost}) {
+    if (multiHost && session.hostLabel != null && session.hostLabel!.isNotEmpty) {
+      return '${session.projectName} · ${session.hostLabel}';
+    }
+    return session.projectName;
+  }
+
+  bool _isSessionSelected(PulsarSession session, AppState state) {
+    final dest = state.destination;
+    if (dest is! SessionDestination) return false;
+    if (dest.sessionName != session.name) return false;
+    if (dest.hostId == null || session.hostId == null) return true;
+    return dest.hostId == session.hostId;
+  }
+
   @override
   Widget build(BuildContext context) {
     final c = PulsarColors.of(context);
@@ -165,61 +331,99 @@ class _HomeScreenState extends State<HomeScreen> {
         builder: (context, _) {
           final wide = _isWide(context);
           final toast = widget.appState.toastMessage;
+          final compactSidebar = wide && widget.appState.sidebarCompact;
 
-          return Scaffold(
-            body: PulsarBackdrop(
-              child: Stack(
-                children: [
-                  if (wide)
-                    Row(
-                      children: [
-                        SizedBox(
-                          width: 360,
-                          child: _buildSidebar(context, isWide: true),
+          Widget body = PulsarBackdrop(
+            child: Stack(
+              children: [
+                if (wide)
+                  Row(
+                    children: [
+                      AnimatedContainer(
+                        duration: const Duration(milliseconds: 180),
+                        curve: Curves.easeOutCubic,
+                        width: compactSidebar ? 68 : 304,
+                        child: ClipRect(
+                          child: OverflowBox(
+                            alignment: Alignment.topLeft,
+                            minWidth: compactSidebar ? 68 : 304,
+                            maxWidth: compactSidebar ? 68 : 304,
+                            child: compactSidebar
+                                ? _buildCompactSidebar(context)
+                                : _buildSidebar(context, isWide: true),
+                          ),
                         ),
-                        VerticalDivider(width: 1, color: c.border),
-                        Expanded(child: _buildDetailPane(context)),
-                      ],
-                    )
-                  else
-                    _buildSidebar(context, isWide: false),
-                  if (toast != null)
-                    PulsarToastBanner(
-                      text: toast,
-                      isError: widget.appState.toastIsError,
-                    ),
-                ],
-              ),
+                      ),
+                      VerticalDivider(width: 1, color: c.border),
+                      Expanded(child: _buildDetailPane(context)),
+                    ],
+                  )
+                else
+                  _buildSidebar(context, isWide: false),
+                if (toast != null)
+                  PulsarToastBanner(
+                    text: toast,
+                    isError: widget.appState.toastIsError,
+                  ),
+              ],
             ),
           );
+
+          if (wide) {
+            body = CallbackShortcuts(
+              bindings: _tabletShortcuts(),
+              child: Focus(
+                autofocus: true,
+                child: body,
+              ),
+            );
+          }
+
+          return Scaffold(body: body);
         },
       ),
     );
   }
 
   Widget _buildDetailPane(BuildContext context) {
-    final host = widget.appState.selectedHost;
-    final dest = widget.appState.destination;
-    if (host != null && dest is InboxDestination) {
+    final state = widget.appState;
+    final host = state.selectedHost;
+    final dest = state.destination;
+
+    if (dest is InboxDestination && (host != null || state.allHostsMode)) {
       return GlobalInboxScreen(
-        key: ValueKey('inbox-${host.id}'),
-        appState: widget.appState,
-        host: host,
-        embedded: true,
-      );
-    }
-    if (host != null && dest is SessionDestination) {
-      return SessionDetailScreen(
-        key: ValueKey('${host.id}-${dest.sessionName}'),
-        appState: widget.appState,
-        host: host,
-        sessionName: dest.sessionName,
+        key: ValueKey('inbox-${state.allHostsMode ? "all" : host!.id}'),
+        appState: state,
+        host: state.allHostsMode ? null : host,
         embedded: true,
       );
     }
 
+    if (dest is SessionDestination) {
+      final targetHost = state.hostForDestination(dest);
+      if (targetHost != null) {
+        return SessionDetailScreen(
+          key: ValueKey('${targetHost.id}-${dest.sessionName}'),
+          appState: state,
+          host: targetHost,
+          sessionName: dest.sessionName,
+          embedded: true,
+        );
+      }
+    }
+
+    if (dest is LauncherDestination && host != null) {
+      return NewSessionLauncher(
+        key: ValueKey('launcher-${host.id}'),
+        appState: state,
+        initialHost: host,
+        onCreated: (sessionDest) => state.selectDestination(sessionDest),
+        onCancel: () => state.selectDestination(null),
+      );
+    }
+
     final c = PulsarColors.of(context);
-    final waiting = widget.appState.waitingSessions;
+    final waiting = state.waitingSessions;
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(24),
@@ -242,23 +446,157 @@ class _HomeScreenState extends State<HomeScreen> {
               textAlign: TextAlign.center,
               style: TextStyle(fontSize: 14, color: c.dim, height: 1.4),
             ),
-            if (waiting.isNotEmpty) ...[
-              const SizedBox(height: 18),
-              FilledButton.icon(
-                onPressed: widget.appState.jumpToNextWaiting,
-                icon: const Icon(Icons.subdirectory_arrow_right, size: 18),
-                label: const Text('Jump to waiting session'),
-              ),
-            ],
+            const SizedBox(height: 18),
+            Wrap(
+              spacing: 10,
+              runSpacing: 10,
+              alignment: WrapAlignment.center,
+              children: [
+                if (waiting.isNotEmpty)
+                  FilledButton.icon(
+                    onPressed: state.jumpToNextWaiting,
+                    icon: const Icon(Icons.subdirectory_arrow_right, size: 18),
+                    label: const Text('Jump to waiting session'),
+                  ),
+                if (host != null)
+                  OutlinedButton.icon(
+                    onPressed: () =>
+                        state.selectDestination(const LauncherDestination()),
+                    icon: const Icon(Icons.add, size: 18),
+                    label: const Text('New session'),
+                  ),
+              ],
+            ),
           ],
         ),
       ),
     );
   }
 
+  // MARK: - Compact 68dp Tablet Sidebar Rail
+
+  Widget _buildCompactSidebar(BuildContext context) {
+    final c = PulsarColors.of(context);
+    final state = widget.appState;
+    final inboxSelected = state.destination is InboxDestination;
+    final launcherSelected = state.destination is LauncherDestination;
+    final waitingMsgCount = state.waitingMessages.length;
+
+    return SafeArea(
+      key: const ValueKey('pulsar-compact-sidebar'),
+      child: Column(
+        children: [
+          const SizedBox(height: 8),
+          Tooltip(
+            message: 'Expand sidebar (Cmd/Ctrl+Shift+B)',
+            child: IconButton(
+              key: const ValueKey('sidebar-collapse-toggle'),
+              onPressed: () {
+                PulsarHaptics.selection();
+                state.setSidebarCompact(false);
+              },
+              icon: Icon(Icons.view_sidebar_outlined, size: 20, color: c.dim),
+            ),
+          ),
+          const SizedBox(height: 4),
+          _CompactRailButton(
+            tooltip: 'New session',
+            selected: launcherSelected,
+            onTap: state.selectedHost == null
+                ? null
+                : () {
+                    PulsarHaptics.selection();
+                    state.selectDestination(const LauncherDestination());
+                  },
+            child: Icon(
+              Icons.add,
+              size: 20,
+              color: launcherSelected ? c.accent : c.star,
+            ),
+          ),
+          const SizedBox(height: 6),
+          _CompactRailButton(
+            tooltip: waitingMsgCount > 0
+                ? 'Inbox ($waitingMsgCount waiting)'
+                : 'Inbox',
+            selected: inboxSelected,
+            badgeDot: waitingMsgCount > 0,
+            badgeColor: c.accent,
+            onTap: () {
+              PulsarHaptics.selection();
+              state.selectDestination(const InboxDestination());
+            },
+            child: Icon(
+              waitingMsgCount > 0 ? Icons.inbox_rounded : Icons.inbox_outlined,
+              size: 20,
+              color: inboxSelected || waitingMsgCount > 0 ? c.accent : c.dim,
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            child: Divider(height: 1, color: c.border),
+          ),
+          Expanded(
+            child: ListView.separated(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              itemCount: state.sessions.length,
+              separatorBuilder: (_, __) => const SizedBox(height: 6),
+              itemBuilder: (context, index) {
+                final s = state.sessions[index];
+                final selected = _isSessionSelected(s, state);
+                final isWaiting = s.state == SessionState.waiting;
+                final isRunning = s.state == SessionState.running;
+                return Center(
+                  child: _CompactRailButton(
+                    tooltip: '${s.displayTitle} · ${s.statusPhrase}',
+                    selected: selected,
+                    badgeDot: isWaiting || isRunning,
+                    badgeColor: isWaiting ? c.accent : c.green,
+                    onTap: () {
+                      PulsarHaptics.selection();
+                      state.selectDestination(
+                        SessionDestination(s.name, hostId: s.hostId),
+                      );
+                    },
+                    child: SessionGlyph(
+                      seed: s.iconSeed,
+                      state: s.state,
+                      size: 30,
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+          if (state.archivedSessions.isNotEmpty) ...[
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+              child: Divider(height: 1, color: c.border),
+            ),
+            Tooltip(
+              message: 'Archived (${state.archivedSessions.length})',
+              child: IconButton(
+                onPressed: () {
+                  PulsarHaptics.selection();
+                  setState(() => _showArchived = true);
+                  state.setSidebarCompact(false);
+                },
+                icon: Icon(Icons.archive_outlined, size: 19, color: c.dim),
+              ),
+            ),
+            const SizedBox(height: 6),
+          ],
+        ],
+      ),
+    );
+  }
+
+  // MARK: - Expanded Sidebar (Phone + Tablet)
+
   Widget _buildSidebar(BuildContext context, {required bool isWide}) {
     final c = PulsarColors.of(context);
     final state = widget.appState;
+    final multiHost = state.allHostsMode;
     final query = _searchQuery.trim().toLowerCase();
     final filtered = query.isEmpty
         ? state.sessions
@@ -266,42 +604,74 @@ class _HomeScreenState extends State<HomeScreen> {
             return s.displayTitle.toLowerCase().contains(query) ||
                 s.name.toLowerCase().contains(query) ||
                 s.projectName.toLowerCase().contains(query) ||
-                (s.agent?.toLowerCase().contains(query) ?? false);
+                (s.agent?.toLowerCase().contains(query) ?? false) ||
+                (s.hostLabel?.toLowerCase().contains(query) ?? false);
           }).toList();
 
     final grouped = <String, List<PulsarSession>>{};
+    final groupTitles = <String, String>{};
     for (final s in filtered) {
-      grouped.putIfAbsent(s.projectName, () => []).add(s);
+      final key = _groupKeyFor(s, multiHost: multiHost);
+      grouped.putIfAbsent(key, () => []).add(s);
+      groupTitles.putIfAbsent(key, () => _groupTitleFor(s, multiHost: multiHost));
     }
-    final sortedProjects = grouped.keys.toList()
+    final sortedGroups = grouped.keys.toList()
       ..sort((a, b) {
         final aw = grouped[a]!.any((s) => s.state == SessionState.waiting);
         final bw = grouped[b]!.any((s) => s.state == SessionState.waiting);
         if (aw != bw) return aw ? -1 : 1;
-        return a.toLowerCase().compareTo(b.toLowerCase());
+        return groupTitles[a]!
+            .toLowerCase()
+            .compareTo(groupTitles[b]!.toLowerCase());
       });
 
     return SafeArea(
+      key: isWide ? const ValueKey('pulsar-full-sidebar') : null,
       child: Column(
         children: [
           // Top Header
           Padding(
-            padding: const EdgeInsets.fromLTRB(16, 10, 8, 6),
+            padding: EdgeInsets.fromLTRB(isWide ? 8 : 16, 10, 8, 6),
             child: Row(
               children: [
-                SvgPicture.asset(
-                  'assets/images/AgentsGlyph.svg',
-                  width: 33,
-                  height: 22,
-                ),
-                const SizedBox(width: 10),
+                if (isWide) ...[
+                  Tooltip(
+                    message: 'Collapse sidebar',
+                    child: IconButton(
+                      key: const ValueKey('sidebar-collapse-toggle'),
+                      visualDensity: VisualDensity.compact,
+                      constraints: const BoxConstraints(
+                        minWidth: 34,
+                        minHeight: 36,
+                      ),
+                      padding: EdgeInsets.zero,
+                      onPressed: () {
+                        PulsarHaptics.selection();
+                        state.setSidebarCompact(true);
+                      },
+                      icon: Icon(
+                        Icons.view_sidebar_outlined,
+                        size: 19,
+                        color: c.dim,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 2),
+                ] else ...[
+                  SvgPicture.asset(
+                    'assets/images/AgentsGlyph.svg',
+                    width: 33,
+                    height: 22,
+                  ),
+                  const SizedBox(width: 10),
+                ],
                 Expanded(
                   child: Text(
                     'Pulsar Agents',
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: PulsarFonts.displayStyle(
-                      size: 22,
+                      size: isWide ? 18 : 22,
                       weight: FontWeight.w700,
                       color: c.star,
                     ),
@@ -315,6 +685,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       ThemeMode.light => Icons.light_mode_outlined,
                       ThemeMode.system => Icons.contrast,
                     },
+                    size: isWide ? 19 : 22,
                     color: c.dim,
                   ),
                   onSelected: (mode) {
@@ -339,20 +710,64 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                   ],
                 ),
+                if (isWide)
+                  PopupMenuButton<String>(
+                    tooltip: 'Sidebar options',
+                    icon: Icon(Icons.more_horiz, size: 19, color: c.dim),
+                    onSelected: (choice) {
+                      PulsarHaptics.selection();
+                      switch (choice) {
+                        case 'collapse_all':
+                          state.setAllProjectsCollapsed(true, sortedGroups);
+                        case 'expand_all':
+                          state.setAllProjectsCollapsed(false, sortedGroups);
+                        case 'pair':
+                          _openHostEditor();
+                      }
+                    },
+                    itemBuilder: (_) => [
+                      if (sortedGroups.isNotEmpty) ...[
+                        const PopupMenuItem(
+                          value: 'collapse_all',
+                          child: Text('Collapse all projects'),
+                        ),
+                        const PopupMenuItem(
+                          value: 'expand_all',
+                          child: Text('Expand all projects'),
+                        ),
+                        const PopupMenuDivider(),
+                      ],
+                      const PopupMenuItem(
+                        value: 'pair',
+                        child: Text('Pair a Pulsar machine'),
+                      ),
+                    ],
+                  ),
                 IconButton(
+                  key: const ValueKey('sidebar-new-session-button'),
                   tooltip: 'New session',
+                  visualDensity: isWide ? VisualDensity.compact : null,
                   onPressed: state.selectedHost == null ? null : _openNewSession,
-                  icon: Icon(Icons.add_comment_outlined, color: c.accent),
+                  icon: Icon(
+                    isWide ? Icons.add : Icons.add_comment_outlined,
+                    size: isWide ? 21 : 22,
+                    color: c.accent,
+                  ),
                 ),
               ],
             ),
           ),
 
-          // Machine Strip (intrinsic height for Dynamic Type safety)
+          // Machine Strip (with unified All machines chip when >= 2 hosts)
           _MachineStrip(
             hosts: state.hosts,
             selectedId: state.selectedHostId,
+            allHostsMode: state.allHostsMode,
             stateFor: state.connectionStateFor,
+            onSelectAll: () {
+              PulsarHaptics.selection();
+              state.selectAllHosts();
+            },
             onSelect: (id) {
               PulsarHaptics.selection();
               state.selectHost(id);
@@ -367,6 +782,7 @@ class _HomeScreenState extends State<HomeScreen> {
             padding: const EdgeInsets.fromLTRB(14, 6, 14, 8),
             child: TextField(
               controller: _searchController,
+              focusNode: _searchFocus,
               onChanged: (v) => setState(() => _searchQuery = v),
               style: TextStyle(fontSize: 14, color: c.star),
               decoration: InputDecoration(
@@ -427,7 +843,9 @@ class _HomeScreenState extends State<HomeScreen> {
                       decoration: BoxDecoration(
                         color: c.redSoft,
                         borderRadius: BorderRadius.circular(16),
-                        border: Border.all(color: c.red.withValues(alpha: 0.45)),
+                        border: Border.all(
+                          color: c.red.withValues(alpha: 0.45),
+                        ),
                       ),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -435,7 +853,11 @@ class _HomeScreenState extends State<HomeScreen> {
                           Row(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Icon(Icons.warning_amber_rounded, size: 19, color: c.red),
+                              Icon(
+                                Icons.warning_amber_rounded,
+                                size: 19,
+                                color: c.red,
+                              ),
                               const SizedBox(width: 8),
                               Expanded(
                                 child: Text(
@@ -462,23 +884,31 @@ class _HomeScreenState extends State<HomeScreen> {
                   ],
 
                   // Global Inbox row
-                  if (state.selectedHost != null) ...[
+                  if (state.selectedHost != null || state.allHostsMode) ...[
                     _GlobalInboxTile(
                       waitingCount: state.waitingMessages.length,
                       totalCount: state.messages.length,
                       selected: isWide && state.destination is InboxDestination,
                       onTap: () {
                         PulsarHaptics.selection();
-                        _openDestination(const InboxDestination(), isWide: isWide);
+                        _openDestination(
+                          const InboxDestination(),
+                          isWide: isWide,
+                        );
                       },
                     ),
                     const SizedBox(height: 14),
                   ],
 
                   // Empty state
-                  if (filtered.isEmpty && !state.isLoading && state.errorMessage == null)
+                  if (filtered.isEmpty &&
+                      !state.isLoading &&
+                      state.errorMessage == null)
                     Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 20, horizontal: 6),
+                      padding: const EdgeInsets.symmetric(
+                        vertical: 20,
+                        horizontal: 6,
+                      ),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
@@ -486,80 +916,82 @@ class _HomeScreenState extends State<HomeScreen> {
                             query.isEmpty
                                 ? 'No active sessions'
                                 : 'No sessions match "$query"',
-                            style: PulsarFonts.displayStyle(size: 16, color: c.star),
+                            style: PulsarFonts.displayStyle(
+                              size: 16,
+                              color: c.star,
+                            ),
                           ),
                           const SizedBox(height: 4),
                           Text(
                             query.isEmpty
                                 ? 'Start a session here or on this machine to follow its terminal and changes.'
                                 : 'Try a different session name, project, or agent.',
-                            style: TextStyle(fontSize: 13, color: c.dim, height: 1.4),
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: c.dim,
+                              height: 1.4,
+                            ),
                           ),
                         ],
                       ),
                     ),
 
-                  // Project sections
-                  for (final project in sortedProjects) ...[
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(6, 4, 6, 8),
-                      child: Row(
-                        children: [
-                          Expanded(
-                            child: Text(
-                              project,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: PulsarFonts.monoStyle(
-                                size: 12,
-                                weight: FontWeight.w700,
-                                color: c.peri,
-                              ),
-                            ),
-                          ),
-                          Text(
-                            '${grouped[project]!.length}',
-                            style: PulsarFonts.monoStyle(
-                              size: 11,
-                              weight: FontWeight.w600,
-                              color: c.dim,
-                            ),
-                          ),
-                        ],
-                      ),
+                  // Collapsible project sections
+                  for (final groupKey in sortedGroups) ...[
+                    _ProjectGroupHeader(
+                      key: ValueKey('project-group-$groupKey'),
+                      title: groupTitles[groupKey]!,
+                      count: grouped[groupKey]!.length,
+                      waitingCount: grouped[groupKey]!
+                          .where((s) => s.state == SessionState.waiting)
+                          .length,
+                      collapsed:
+                          query.isEmpty && state.isProjectCollapsed(groupKey),
+                      isRemoteGroup: multiHost,
+                      onToggle: () {
+                        PulsarHaptics.selection();
+                        state.toggleProjectCollapsed(groupKey);
+                      },
                     ),
-                    for (final session in grouped[project]!) ...[
-                      _SessionCard(
-                        session: session,
-                        selected: isWide &&
-                            state.destination == SessionDestination(session.name),
-                        onTap: () {
-                          PulsarHaptics.selection();
-                          _openDestination(
-                            SessionDestination(session.name),
-                            isWide: isWide,
-                          );
-                        },
-                        onRename: () => _promptRename(session),
-                        onStop: session.state != SessionState.ended
-                            ? () => state.stopSession(session)
-                            : null,
-                        onArchive: () => state.archiveSession(session),
-                      ),
-                      const SizedBox(height: 8),
-                    ],
-                    const SizedBox(height: 8),
+                    if (query.isNotEmpty || !state.isProjectCollapsed(groupKey))
+                      for (final session in grouped[groupKey]!) ...[
+                        _SessionCard(
+                          session: session,
+                          selected: isWide && _isSessionSelected(session, state),
+                          onTap: () {
+                            PulsarHaptics.selection();
+                            _openDestination(
+                              SessionDestination(
+                                session.name,
+                                hostId: session.hostId,
+                              ),
+                              isWide: isWide,
+                            );
+                          },
+                          onRename: () => _promptRename(session),
+                          onStop: session.state != SessionState.ended
+                              ? () => state.stopSession(session)
+                              : null,
+                          onArchive: () => state.archiveSession(session),
+                        ),
+                        const SizedBox(height: 8),
+                      ],
+                    const SizedBox(height: 6),
                   ],
 
                   // Archived disclosure
                   if (state.archivedSessions.isNotEmpty && query.isEmpty) ...[
                     InkWell(
                       borderRadius: BorderRadius.circular(12),
-                      onTap: () => setState(() => _showArchived = !_showArchived),
+                      onTap: () =>
+                          setState(() => _showArchived = !_showArchived),
                       child: ConstrainedBox(
                         constraints: const BoxConstraints(minHeight: 44),
                         child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 8,
+                          ),
                           child: Row(
                             children: [
                               Icon(
@@ -570,7 +1002,11 @@ class _HomeScreenState extends State<HomeScreen> {
                                 color: c.dim,
                               ),
                               const SizedBox(width: 6),
-                              Icon(Icons.archive_outlined, size: 17, color: c.dim),
+                              Icon(
+                                Icons.archive_outlined,
+                                size: 17,
+                                color: c.dim,
+                              ),
                               const SizedBox(width: 8),
                               Text(
                                 'Archived (${state.archivedSessions.length})',
@@ -589,10 +1025,9 @@ class _HomeScreenState extends State<HomeScreen> {
                       for (final s in state.archivedSessions) ...[
                         _SessionCard(
                           session: s,
-                          selected: isWide &&
-                              state.destination == SessionDestination(s.name),
+                          selected: isWide && _isSessionSelected(s, state),
                           onTap: () => _openDestination(
-                            SessionDestination(s.name),
+                            SessionDestination(s.name, hostId: s.hostId),
                             isWide: isWide,
                           ),
                           onRename: () => _promptRename(s),
@@ -611,12 +1046,186 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 }
 
+// MARK: - Compact Sidebar Rail Button
+
+class _CompactRailButton extends StatelessWidget {
+  final String tooltip;
+  final bool selected;
+  final bool badgeDot;
+  final Color? badgeColor;
+  final VoidCallback? onTap;
+  final Widget child;
+
+  const _CompactRailButton({
+    required this.tooltip,
+    required this.selected,
+    this.badgeDot = false,
+    this.badgeColor,
+    required this.onTap,
+    required this.child,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final c = PulsarColors.of(context);
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: tooltip,
+      child: Tooltip(
+        message: tooltip,
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(14),
+            onTap: onTap,
+            child: Container(
+              width: 44,
+              height: 44,
+              decoration: BoxDecoration(
+                color: selected ? c.accentSoft : Colors.transparent,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(
+                  color: selected ? c.accent : Colors.transparent,
+                  width: 1.3,
+                ),
+              ),
+              child: Stack(
+                alignment: Alignment.center,
+                children: [
+                  child,
+                  if (badgeDot)
+                    Positioned(
+                      top: 5,
+                      right: 5,
+                      child: Container(
+                        width: 7,
+                        height: 7,
+                        decoration: BoxDecoration(
+                          color: badgeColor ?? c.accent,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// MARK: - Collapsible Project Group Header
+
+class _ProjectGroupHeader extends StatelessWidget {
+  final String title;
+  final int count;
+  final int waitingCount;
+  final bool collapsed;
+  final bool isRemoteGroup;
+  final VoidCallback onToggle;
+
+  const _ProjectGroupHeader({
+    super.key,
+    required this.title,
+    required this.count,
+    required this.waitingCount,
+    required this.collapsed,
+    required this.isRemoteGroup,
+    required this.onToggle,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final c = PulsarColors.of(context);
+    return Semantics(
+      button: true,
+      label: '$title, $count sessions${collapsed ? ', collapsed' : ''}',
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(10),
+          onTap: onToggle,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(6, 5, 4, 7),
+            child: Row(
+              children: [
+                Icon(
+                  isRemoteGroup
+                      ? Icons.computer_outlined
+                      : Icons.folder_outlined,
+                  size: 14,
+                  color: c.dim,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: PulsarFonts.monoStyle(
+                      size: 12,
+                      weight: FontWeight.w700,
+                      color: c.peri,
+                    ),
+                  ),
+                ),
+                if (collapsed && waitingCount > 0) ...[
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 1,
+                    ),
+                    decoration: BoxDecoration(
+                      color: c.accentSoft,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      '$waitingCount waiting',
+                      style: PulsarFonts.monoStyle(
+                        size: 10,
+                        weight: FontWeight.w700,
+                        color: c.accent,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                ],
+                Text(
+                  '$count',
+                  style: PulsarFonts.monoStyle(
+                    size: 11,
+                    weight: FontWeight.w600,
+                    color: c.dim,
+                  ),
+                ),
+                const SizedBox(width: 2),
+                Icon(
+                  collapsed
+                      ? Icons.keyboard_arrow_right
+                      : Icons.keyboard_arrow_down,
+                  size: 16,
+                  color: c.muted,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 // MARK: - Machine Strip
 
 class _MachineStrip extends StatelessWidget {
   final List<HostConfig> hosts;
   final String? selectedId;
+  final bool allHostsMode;
   final HostConnectionState Function(HostConfig) stateFor;
+  final VoidCallback onSelectAll;
   final ValueChanged<String> onSelect;
   final ValueChanged<HostConfig> onEdit;
   final ValueChanged<HostConfig> onDelete;
@@ -625,7 +1234,9 @@ class _MachineStrip extends StatelessWidget {
   const _MachineStrip({
     required this.hosts,
     required this.selectedId,
+    required this.allHostsMode,
     required this.stateFor,
+    required this.onSelectAll,
     required this.onSelect,
     required this.onEdit,
     required this.onDelete,
@@ -640,6 +1251,10 @@ class _MachineStrip extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
       child: Row(
         children: [
+          if (hosts.length > 1) ...[
+            _allMachinesChip(context),
+            const SizedBox(width: 8),
+          ],
           for (final host in hosts) ...[
             _chip(context, host),
             const SizedBox(width: 8),
@@ -657,11 +1272,16 @@ class _MachineStrip extends StatelessWidget {
                 },
                 child: Container(
                   constraints: const BoxConstraints(minHeight: 46),
-                  padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 10),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 15,
+                    vertical: 10,
+                  ),
                   decoration: BoxDecoration(
                     color: c.card,
                     borderRadius: BorderRadius.circular(999),
-                    border: Border.all(color: c.accent.withValues(alpha: 0.55)),
+                    border: Border.all(
+                      color: c.accent.withValues(alpha: 0.55),
+                    ),
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
@@ -687,9 +1307,70 @@ class _MachineStrip extends StatelessWidget {
     );
   }
 
+  Widget _allMachinesChip(BuildContext context) {
+    final c = PulsarColors.of(context);
+    return Semantics(
+      button: true,
+      selected: allHostsMode,
+      label: 'All machines (${hosts.length})',
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          key: const ValueKey('host-chip-all'),
+          borderRadius: BorderRadius.circular(999),
+          onTap: onSelectAll,
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 46),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            decoration: BoxDecoration(
+              color: allHostsMode ? c.accentSoft : c.card,
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(
+                color: allHostsMode ? c.accent : c.border,
+                width: allHostsMode ? 1.4 : 1,
+              ),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  Icons.hub_outlined,
+                  size: 16,
+                  color: allHostsMode ? c.accent : c.dim,
+                ),
+                const SizedBox(width: 8),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      'All machines',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: allHostsMode ? c.star : c.dim,
+                      ),
+                    ),
+                    Text(
+                      '${hosts.length} paired',
+                      style: PulsarFonts.monoStyle(
+                        size: 11,
+                        color: allHostsMode ? c.dim : c.muted,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _chip(BuildContext context, HostConfig host) {
     final c = PulsarColors.of(context);
-    final selected = host.id == selectedId;
+    final selected = !allHostsMode && host.id == selectedId;
     final conn = stateFor(host);
 
     return Semantics(
@@ -740,7 +1421,9 @@ class _MachineStrip extends StatelessWidget {
                       ],
                     ),
                     Text(
-                      host.isDemo ? 'sample data' : '${host.username}@${host.hostname}',
+                      host.isDemo
+                          ? 'sample data'
+                          : '${host.username}@${host.hostname}',
                       style: PulsarFonts.monoStyle(
                         size: 11,
                         color: selected ? c.dim : c.muted,
@@ -804,7 +1487,8 @@ class _MachineStrip extends StatelessWidget {
             ),
             ListTile(
               leading: Icon(Icons.delete_outline, color: c.red),
-              title: Text('Remove ${host.label}', style: TextStyle(color: c.red)),
+              title:
+                  Text('Remove ${host.label}', style: TextStyle(color: c.red)),
               onTap: () {
                 Navigator.pop(ctx);
                 onDelete(host);
@@ -850,11 +1534,14 @@ class _TriageStrip extends StatelessWidget {
                 onTap: onNextWaiting,
                 child: Container(
                   constraints: const BoxConstraints(minHeight: 40),
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                   decoration: BoxDecoration(
                     color: c.accentSoft,
                     borderRadius: BorderRadius.circular(999),
-                    border: Border.all(color: c.accent.withValues(alpha: 0.65)),
+                    border: Border.all(
+                      color: c.accent.withValues(alpha: 0.65),
+                    ),
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
@@ -862,7 +1549,10 @@ class _TriageStrip extends StatelessWidget {
                       Container(
                         width: 8,
                         height: 8,
-                        decoration: BoxDecoration(color: c.accent, shape: BoxShape.circle),
+                        decoration: BoxDecoration(
+                          color: c.accent,
+                          shape: BoxShape.circle,
+                        ),
                       ),
                       const SizedBox(width: 7),
                       Text(
@@ -894,11 +1584,14 @@ class _TriageStrip extends StatelessWidget {
                 onTap: onOpenInbox,
                 child: Container(
                   constraints: const BoxConstraints(minHeight: 40),
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                   decoration: BoxDecoration(
                     color: c.card,
                     borderRadius: BorderRadius.circular(999),
-                    border: Border.all(color: c.violet.withValues(alpha: 0.6)),
+                    border: Border.all(
+                      color: c.violet.withValues(alpha: 0.6),
+                    ),
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
@@ -906,7 +1599,9 @@ class _TriageStrip extends StatelessWidget {
                       Icon(Icons.inbox_rounded, size: 15, color: c.violet),
                       const SizedBox(width: 6),
                       Text(
-                        messageCount == 1 ? '1 message' : '$messageCount messages',
+                        messageCount == 1
+                            ? '1 message'
+                            : '$messageCount messages',
                         style: TextStyle(
                           fontSize: 13,
                           fontWeight: FontWeight.w600,
@@ -971,7 +1666,9 @@ class _GlobalInboxTile extends StatelessWidget {
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: Icon(
-                    waitingCount > 0 ? Icons.inbox_rounded : Icons.inbox_outlined,
+                    waitingCount > 0
+                        ? Icons.inbox_rounded
+                        : Icons.inbox_outlined,
                     size: 20,
                     color: waitingCount > 0 ? c.accent : c.violet,
                   ),
@@ -997,7 +1694,9 @@ class _GlobalInboxTile extends StatelessWidget {
                                     : '$totalCount messages')),
                         style: TextStyle(
                           fontSize: 12,
-                          fontWeight: waitingCount > 0 ? FontWeight.w600 : FontWeight.w400,
+                          fontWeight: waitingCount > 0
+                              ? FontWeight.w600
+                              : FontWeight.w400,
                           color: waitingCount > 0 ? c.accent : c.dim,
                         ),
                       ),
@@ -1006,11 +1705,14 @@ class _GlobalInboxTile extends StatelessWidget {
                 ),
                 if (waitingCount > 0)
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
                     decoration: BoxDecoration(
                       color: c.accentSoft,
                       borderRadius: BorderRadius.circular(999),
-                      border: Border.all(color: c.accent.withValues(alpha: 0.45)),
+                      border: Border.all(
+                        color: c.accent.withValues(alpha: 0.45),
+                      ),
                     ),
                     child: Text(
                       '$waitingCount',
@@ -1060,45 +1762,51 @@ class _SessionCard extends StatelessWidget {
     return Semantics(
       button: true,
       selected: selected,
-      label: '${session.displayTitle}, ${session.agent ?? 'agent'}, ${session.statusPhrase}',
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(16),
-          onTap: onTap,
-          onLongPress: () => _showActions(context),
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
-            decoration: BoxDecoration(
-              color: selected
-                  ? c.accentSoft
-                  : (isEnded ? c.surface : c.card),
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(
+      label:
+          '${session.displayTitle}, ${session.agent ?? 'agent'}, ${session.statusPhrase}',
+      child: GestureDetector(
+        onSecondaryTapDown: (details) =>
+            _showContextMenu(context, details.globalPosition),
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(16),
+            onTap: onTap,
+            onLongPress: () => _showActions(context),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+              decoration: BoxDecoration(
                 color: selected
-                    ? c.accent
-                    : isWaiting
-                        ? c.accent.withValues(alpha: 0.45)
-                        : c.border,
-                width: selected ? 1.4 : 1,
-              ),
-            ),
-            child: Row(
-              children: [
-                SessionGlyph(
-                  seed: session.iconSeed,
-                  state: session.state,
-                  size: 38,
+                    ? c.accentSoft
+                    : (isEnded ? c.surface : c.card),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(
+                  color: selected
+                      ? c.accent
+                      : isWaiting
+                          ? c.accent.withValues(alpha: 0.45)
+                          : c.border,
+                  width: selected ? 1.4 : 1,
                 ),
-                const SizedBox(width: 11),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Flexible(
-                            child: Text(
+              ),
+              child: Row(
+                children: [
+                  SessionGlyph(
+                    seed: session.iconSeed,
+                    state: session.state,
+                    size: 38,
+                  ),
+                  const SizedBox(width: 11),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Text(
                               session.displayTitle,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
@@ -1107,112 +1815,171 @@ class _SessionCard extends StatelessWidget {
                                 color: isEnded ? c.dim : c.star,
                               ),
                             ),
-                          ),
-                          if (isWaiting) ...[
-                            const SizedBox(width: 6),
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 7,
-                                vertical: 2,
-                              ),
-                              decoration: BoxDecoration(
-                                color: c.accentSoft,
-                                borderRadius: BorderRadius.circular(999),
-                              ),
-                              child: Text(
-                                session.statusPhrase,
-                                style: PulsarFonts.monoStyle(
-                                  size: 10,
-                                  weight: FontWeight.w700,
-                                  color: c.accent,
+                            if (isWaiting)
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 7,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: c.accentSoft,
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: Text(
+                                  session.statusPhrase,
+                                  style: PulsarFonts.monoStyle(
+                                    size: 10,
+                                    weight: FontWeight.w700,
+                                    color: c.accent,
+                                  ),
                                 ),
                               ),
-                            ),
                           ],
-                        ],
-                      ),
-                      const SizedBox(height: 4),
-                      Row(
-                        children: [
-                          if (session.agent != null) ...[
-                            Text(
-                              session.agent!,
-                              style: PulsarFonts.monoStyle(
-                                size: 11,
-                                weight: FontWeight.w500,
-                                color: c.peri,
-                              ),
-                            ),
-                            const SizedBox(width: 6),
-                          ],
-                          if (session.isWorktree) ...[
-                            Icon(Icons.account_tree_outlined, size: 13, color: c.dim),
-                            const SizedBox(width: 5),
-                          ],
-                          if (session.isSandboxed) ...[
-                            Icon(Icons.shield_outlined, size: 13, color: c.dim),
-                            const SizedBox(width: 5),
-                          ],
-                          if (session.usage?.contextPercent != null) ...[
-                            ContextMeterBar(percent: session.usage!.contextPercent!),
-                            const SizedBox(width: 6),
-                          ],
-                          if (session.lastActiveDate != null)
-                            Flexible(
-                              child: Text(
-                                formatRelativeTime(session.lastActiveDate!),
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(fontSize: 11, color: c.muted),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 6),
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (session.staged > 0) ...[
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: c.accentSoft,
-                          borderRadius: BorderRadius.circular(999),
                         ),
-                        child: Text(
-                          '${session.staged}',
-                          style: PulsarFonts.monoStyle(
-                            size: 11,
-                            weight: FontWeight.w700,
-                            color: c.accent,
+                        const SizedBox(height: 4),
+                        Row(
+                          children: [
+                            if (session.agent != null) ...[
+                              Text(
+                                session.agent!,
+                                style: PulsarFonts.monoStyle(
+                                  size: 11,
+                                  weight: FontWeight.w500,
+                                  color: c.peri,
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                            ],
+                            if (session.isWorktree) ...[
+                              Icon(
+                                Icons.account_tree_outlined,
+                                size: 13,
+                                color: c.dim,
+                              ),
+                              const SizedBox(width: 5),
+                            ],
+                            if (session.isSandboxed) ...[
+                              Icon(
+                                Icons.shield_outlined,
+                                size: 13,
+                                color: c.dim,
+                              ),
+                              const SizedBox(width: 5),
+                            ],
+                            if (session.usage?.contextPercent != null) ...[
+                              ContextMeterBar(
+                                percent: session.usage!.contextPercent!,
+                              ),
+                              const SizedBox(width: 6),
+                            ],
+                            if (session.lastActiveDate != null)
+                              Flexible(
+                                child: Text(
+                                  formatRelativeTime(session.lastActiveDate!),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: c.muted,
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (session.staged > 0) ...[
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: c.accentSoft,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            '${session.staged}',
+                            style: PulsarFonts.monoStyle(
+                              size: 11,
+                              weight: FontWeight.w700,
+                              color: c.accent,
+                            ),
                           ),
                         ),
-                      ),
-                      const SizedBox(width: 6),
+                        const SizedBox(width: 6),
+                      ],
+                      if (isWaiting)
+                        Container(
+                          width: 9,
+                          height: 9,
+                          decoration: BoxDecoration(
+                            color: c.accent,
+                            shape: BoxShape.circle,
+                          ),
+                        )
+                      else if (session.state == SessionState.running)
+                        Container(
+                          width: 8,
+                          height: 8,
+                          decoration: BoxDecoration(
+                            color: c.green,
+                            shape: BoxShape.circle,
+                          ),
+                        ),
                     ],
-                    if (isWaiting)
-                      Container(
-                        width: 9,
-                        height: 9,
-                        decoration: BoxDecoration(color: c.accent, shape: BoxShape.circle),
-                      )
-                    else if (session.state == SessionState.running)
-                      Container(
-                        width: 8,
-                        height: 8,
-                        decoration: BoxDecoration(color: c.green, shape: BoxShape.circle),
-                      ),
-                  ],
-                ),
-              ],
+                  ),
+                ],
+              ),
             ),
           ),
         ),
       ),
     );
+  }
+
+  Future<void> _showContextMenu(BuildContext context, Offset globalPos) async {
+    final c = PulsarColors.of(context);
+    final overlay =
+        Overlay.of(context).context.findRenderObject() as RenderBox?;
+    if (overlay == null) {
+      _showActions(context);
+      return;
+    }
+    final choice = await showMenu<String>(
+      context: context,
+      position: RelativeRect.fromRect(
+        Rect.fromLTWH(globalPos.dx, globalPos.dy, 1, 1),
+        Offset.zero & overlay.size,
+      ),
+      items: [
+        const PopupMenuItem(value: 'rename', child: Text('Rename session')),
+        if (onStop != null)
+          PopupMenuItem(
+            value: 'stop',
+            child: Text('Stop session', style: TextStyle(color: c.red)),
+          ),
+        if (onArchive != null)
+          const PopupMenuItem(value: 'archive', child: Text('Archive session')),
+        if (onUnarchive != null)
+          const PopupMenuItem(value: 'unarchive', child: Text('Restore')),
+      ],
+    );
+    switch (choice) {
+      case 'rename':
+        onRename();
+      case 'stop':
+        onStop?.call();
+      case 'archive':
+        onArchive?.call();
+      case 'unarchive':
+        onUnarchive?.call();
+    }
   }
 
   void _showActions(BuildContext context) {
@@ -1253,7 +2020,7 @@ class _SessionCard extends StatelessWidget {
             if (onUnarchive != null)
               ListTile(
                 leading: const Icon(Icons.unarchive_outlined),
-                title: const Text('Restore session'),
+                title: const Text('Restore'),
                 onTap: () {
                   Navigator.pop(ctx);
                   onUnarchive!();

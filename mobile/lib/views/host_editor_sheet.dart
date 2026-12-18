@@ -15,12 +15,14 @@ class HostEditorSheet extends StatefulWidget {
   final AppState appState;
   final HostConfig? existing;
   final String? initialCode;
+  final bool asDialog;
 
   const HostEditorSheet({
     super.key,
     required this.appState,
     this.existing,
     this.initialCode,
+    this.asDialog = false,
   });
 
   @override
@@ -211,6 +213,106 @@ class _HostEditorSheetState extends State<HostEditorSheet> {
     final c = PulsarColors.of(context);
     final isEdit = widget.existing != null;
 
+    Widget buildBody(ScrollController? scrollCtrl) {
+      return Container(
+        decoration: BoxDecoration(
+          color: c.elevated,
+          borderRadius: widget.asDialog
+              ? BorderRadius.circular(20)
+              : const BorderRadius.vertical(top: Radius.circular(24)),
+          border: widget.asDialog
+              ? Border.all(color: c.border)
+              : Border(top: BorderSide(color: c.border)),
+        ),
+        child: SafeArea(
+          top: false,
+          bottom: !widget.asDialog,
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 8, 4),
+                child: Row(
+                  children: [
+                    TextButton(
+                      onPressed: () => Navigator.pop(context),
+                      child: const Text('Cancel'),
+                    ),
+                    Expanded(
+                      child: Text(
+                        isEdit ? 'Edit machine' : 'Add machine',
+                        textAlign: TextAlign.center,
+                        style: PulsarFonts.displayStyle(size: 17, color: c.star),
+                      ),
+                    ),
+                    if (isEdit || _showManual)
+                      TextButton(
+                        onPressed: (_hostCtrl.text.trim().isEmpty ||
+                                _userCtrl.text.trim().isEmpty)
+                            ? null
+                            : _saveManual,
+                        child: const Text('Save'),
+                      )
+                    else
+                      const SizedBox(width: 64),
+                  ],
+                ),
+              ),
+              const Divider(height: 1),
+              Expanded(
+                child: ListView(
+                  controller: scrollCtrl,
+                  padding: const EdgeInsets.all(16),
+                  children: [
+                    if (!isEdit) ...[
+                      if (_confirming != null && !_pairing)
+                        _buildConfirmCard(c, _confirming!),
+                      _buildPairCard(c),
+                      const SizedBox(height: 14),
+                    ],
+                    if (isEdit || _showManual)
+                      _buildManualForm(c)
+                    else
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: TextButton(
+                          onPressed: () {
+                            PulsarHaptics.tap();
+                            setState(() => _showManual = true);
+                          },
+                          child: Text(
+                            'Set it up by hand instead',
+                            style: TextStyle(color: c.dim),
+                          ),
+                        ),
+                      ),
+                    if (isEdit && !widget.existing!.isDemo) ...[
+                      const SizedBox(height: 18),
+                      OutlinedButton.icon(
+                        onPressed: _confirmDelete,
+                        icon: Icon(Icons.delete_outline, color: c.red),
+                        label: Text(
+                          'Remove machine',
+                          style: TextStyle(color: c.red),
+                        ),
+                        style: OutlinedButton.styleFrom(
+                          side: BorderSide(color: c.red.withValues(alpha: 0.5)),
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    if (widget.asDialog) {
+      return buildBody(null);
+    }
+
     return Padding(
       padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom),
       child: DraggableScrollableSheet(
@@ -218,96 +320,7 @@ class _HostEditorSheetState extends State<HostEditorSheet> {
         initialChildSize: 0.78,
         minChildSize: 0.45,
         maxChildSize: 0.94,
-        builder: (context, scrollCtrl) {
-          return Container(
-            decoration: BoxDecoration(
-              color: c.elevated,
-              borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-              border: Border(top: BorderSide(color: c.border)),
-            ),
-            child: SafeArea(
-              top: false,
-              child: Column(
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 12, 8, 4),
-                    child: Row(
-                      children: [
-                        TextButton(
-                          onPressed: () => Navigator.pop(context),
-                          child: const Text('Cancel'),
-                        ),
-                        Expanded(
-                          child: Text(
-                            isEdit ? 'Edit machine' : 'Add machine',
-                            textAlign: TextAlign.center,
-                            style: PulsarFonts.displayStyle(size: 17, color: c.star),
-                          ),
-                        ),
-                        if (isEdit || _showManual)
-                          TextButton(
-                            onPressed: (_hostCtrl.text.trim().isEmpty ||
-                                    _userCtrl.text.trim().isEmpty)
-                                ? null
-                                : _saveManual,
-                            child: const Text('Save'),
-                          )
-                        else
-                          const SizedBox(width: 64),
-                      ],
-                    ),
-                  ),
-                  const Divider(height: 1),
-                  Expanded(
-                    child: ListView(
-                      controller: scrollCtrl,
-                      padding: const EdgeInsets.all(16),
-                      children: [
-                        if (!isEdit) ...[
-                          if (_confirming != null && !_pairing)
-                            _buildConfirmCard(c, _confirming!),
-                          _buildPairCard(c),
-                          const SizedBox(height: 14),
-                        ],
-                        if (isEdit || _showManual)
-                          _buildManualForm(c)
-                        else
-                          Align(
-                            alignment: Alignment.centerLeft,
-                            child: TextButton(
-                              onPressed: () {
-                                PulsarHaptics.tap();
-                                setState(() => _showManual = true);
-                              },
-                              child: Text(
-                                'Set it up by hand instead',
-                                style: TextStyle(color: c.dim),
-                              ),
-                            ),
-                          ),
-                        if (isEdit && !widget.existing!.isDemo) ...[
-                          const SizedBox(height: 18),
-                          OutlinedButton.icon(
-                            onPressed: _confirmDelete,
-                            icon: Icon(Icons.delete_outline, color: c.red),
-                            label: Text(
-                              'Remove machine',
-                              style: TextStyle(color: c.red),
-                            ),
-                            style: OutlinedButton.styleFrom(
-                              side: BorderSide(color: c.red.withValues(alpha: 0.5)),
-                              padding: const EdgeInsets.symmetric(vertical: 12),
-                            ),
-                          ),
-                        ],
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          );
-        },
+        builder: (context, scrollCtrl) => buildBody(scrollCtrl),
       ),
     );
   }

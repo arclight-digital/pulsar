@@ -12,12 +12,14 @@ class TerminalAccessoryBar extends StatefulWidget {
   final String sessionName;
   final TerminalControllerBridge bridge;
   final AppState appState;
+  final bool tabletMode;
 
   const TerminalAccessoryBar({
     super.key,
     required this.sessionName,
     required this.bridge,
     required this.appState,
+    this.tabletMode = false,
   });
 
   @override
@@ -74,6 +76,15 @@ class _TerminalAccessoryBarState extends State<TerminalAccessoryBar> {
       child: ListenableBuilder(
         listenable: Listenable.merge([widget.bridge, widget.appState]),
         builder: (context, _) {
+          final collapsedTablet = widget.tabletMode &&
+              !keyboardVisible &&
+              !_showComposer &&
+              widget.appState.touchKeysCollapsed;
+
+          if (collapsedTablet) {
+            return _buildCollapsedTabletBar(c);
+          }
+
           return SafeArea(
             top: false,
             child: Container(
@@ -285,7 +296,23 @@ class _TerminalAccessoryBarState extends State<TerminalAccessoryBar> {
 
                         _divider(c),
 
-                        // Trailing pinned: Show / Hide Keyboard
+                        // Trailing pinned: Show / Hide Keyboard (plus tablet collapse)
+                        if (widget.tabletMode &&
+                            !keyboardVisible &&
+                            !_showComposer) ...[
+                          _KeyPill(
+                            key: const ValueKey('toggle-touch-keys'),
+                            tooltip: 'Hide touch keys',
+                            onTap: () =>
+                                widget.appState.setTouchKeysCollapsed(true),
+                            child: Icon(
+                              Icons.keyboard_arrow_down_rounded,
+                              size: 18,
+                              color: c.dim,
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                        ],
                         _KeyPill(
                           tooltip: (keyboardVisible || _showComposer)
                               ? 'Hide keyboard'
@@ -314,6 +341,117 @@ class _TerminalAccessoryBarState extends State<TerminalAccessoryBar> {
             ),
           );
         },
+      ),
+    );
+  }
+
+  Widget _buildCollapsedTabletBar(PulsarColors c) {
+    return SafeArea(
+      top: false,
+      child: Container(
+        key: const ValueKey('tablet-accessory-collapsed'),
+        decoration: BoxDecoration(
+          color: c.surface,
+          border: Border(
+            top: BorderSide(color: c.border, width: 1),
+          ),
+        ),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+        child: Row(
+          children: [
+            _CompactBarAction(
+              icon: Icons.chat_bubble_outline,
+              label: 'Prompt',
+              tooltip: 'Compose multi-line prompt',
+              onTap: _toggleComposer,
+            ),
+            const SizedBox(width: 6),
+            _CompactBarAction(
+              label: 'esc',
+              mono: true,
+              tooltip: 'Escape',
+              onTap: () {
+                widget.bridge.clearModifiers();
+                widget.bridge.sendBytes([0x1B]);
+              },
+            ),
+            const SizedBox(width: 6),
+            _CompactBarAction(
+              icon: Icons.content_paste_rounded,
+              label: 'Paste',
+              tooltip: 'Paste clipboard',
+              onTap: () async {
+                final data = await Clipboard.getData(Clipboard.kTextPlain);
+                final text = data?.text;
+                if (text != null && text.isNotEmpty) {
+                  widget.bridge.sendPaste(text);
+                }
+              },
+            ),
+            const SizedBox(width: 6),
+            _buildCompactFontSizeMenu(c),
+            const Spacer(),
+            _CompactBarAction(
+              key: const ValueKey('toggle-touch-keys'),
+              icon: Icons.keyboard_rounded,
+              label: 'Touch keys',
+              tooltip: 'Show touch key rail',
+              onTap: () => widget.appState.setTouchKeysCollapsed(false),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildCompactFontSizeMenu(PulsarColors c) {
+    final size = widget.appState.terminalFontSize;
+    return PopupMenuButton<String>(
+      tooltip: 'Terminal text size (${size.round()} pt)',
+      onSelected: (choice) {
+        PulsarHaptics.tap();
+        switch (choice) {
+          case 'inc':
+            widget.appState.setTerminalFontSize(size + 1);
+          case 'dec':
+            widget.appState.setTerminalFontSize(size - 1);
+          case 'reset':
+            widget.appState.setTerminalFontSize(13);
+        }
+      },
+      itemBuilder: (_) => [
+        PopupMenuItem(
+          value: 'inc',
+          enabled: size < 19,
+          child: Text('Larger text (${(size + 1).clamp(10, 19).round()} pt)'),
+        ),
+        PopupMenuItem(
+          value: 'dec',
+          enabled: size > 10,
+          child: Text('Smaller text (${(size - 1).clamp(10, 19).round()} pt)'),
+        ),
+        const PopupMenuDivider(),
+        PopupMenuItem(
+          value: 'reset',
+          enabled: size != 13,
+          child: const Text('Reset to 13 pt'),
+        ),
+      ],
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+        decoration: BoxDecoration(
+          color: c.elevated,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(color: c.border),
+        ),
+        child: Text(
+          'Aa',
+          style: PulsarFonts.monoStyle(
+            size: 11,
+            weight: FontWeight.w500,
+            color: c.star,
+          ),
+        ),
       ),
     );
   }
@@ -507,6 +645,7 @@ class _KeyPill extends StatelessWidget {
   final VoidCallback onTap;
 
   const _KeyPill({
+    super.key,
     required this.child,
     required this.tooltip,
     required this.onTap,
@@ -660,6 +799,77 @@ class _RepeatableArrowPillState extends State<_RepeatableArrowPill> {
                 widget.icon,
                 size: 16,
                 color: _holding ? c.onAccent : c.star,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CompactBarAction extends StatelessWidget {
+  final IconData? icon;
+  final String label;
+  final String tooltip;
+  final bool mono;
+  final VoidCallback onTap;
+
+  const _CompactBarAction({
+    super.key,
+    this.icon,
+    required this.label,
+    required this.tooltip,
+    this.mono = false,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    const c = PulsarColors.dark;
+    return Semantics(
+      button: true,
+      label: tooltip,
+      child: Tooltip(
+        message: tooltip,
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            borderRadius: BorderRadius.circular(8),
+            onTap: () {
+              PulsarHaptics.tap();
+              onTap();
+            },
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+              decoration: BoxDecoration(
+                color: c.elevated,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: c.border),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (icon != null) ...[
+                    Icon(icon, size: 13.5, color: c.star),
+                    const SizedBox(width: 5),
+                  ],
+                  Text(
+                    label,
+                    style: mono
+                        ? PulsarFonts.monoStyle(
+                            size: 11,
+                            weight: FontWeight.w600,
+                            color: c.star,
+                          )
+                        : TextStyle(
+                            fontFamily: PulsarFonts.display,
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w500,
+                            color: c.star,
+                          ),
+                  ),
+                ],
               ),
             ),
           ),

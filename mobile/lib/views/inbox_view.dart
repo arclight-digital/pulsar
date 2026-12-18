@@ -62,7 +62,8 @@ class _InboxViewState extends State<InboxView> {
     final c = PulsarColors.of(context);
     final items = widget.appState.messages
         .where((m) =>
-            m.to == widget.session.name || m.from == widget.session.name)
+            (m.to == widget.session.name || m.from == widget.session.name) &&
+            (m.hostId == null || m.hostId == widget.host.id))
         .toList()
       ..sort((a, b) => b.at.compareTo(a.at));
 
@@ -110,9 +111,15 @@ class _InboxViewState extends State<InboxView> {
                           PulsarHaptics.selection();
                           setState(() => _replyingTo = msg);
                         },
-                        onToggleRead: () => widget.appState
-                            .markMessagesRead([msg.id], read: !msg.read),
-                        onDelete: () => widget.appState.deleteMessages([msg.id]),
+                        onToggleRead: () => widget.appState.markMessagesRead(
+                          [msg.id],
+                          read: !msg.read,
+                          hostOverride: widget.host,
+                        ),
+                        onDelete: () => widget.appState.deleteMessages(
+                          [msg.id],
+                          hostOverride: widget.host,
+                        ),
                       );
                     },
                   ),
@@ -249,37 +256,54 @@ class InboxMessageCard extends StatelessWidget {
         children: [
           Row(
             children: [
-              Text(
-                message.senderLabel,
-                style: PulsarFonts.monoStyle(
-                  size: 12,
-                  weight: FontWeight.w700,
-                  color: c.peri,
+              Expanded(
+                child: Row(
+                  children: [
+                    Flexible(
+                      child: Text(
+                        message.senderLabel,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: PulsarFonts.monoStyle(
+                          size: 12,
+                          weight: FontWeight.w700,
+                          color: c.peri,
+                        ),
+                      ),
+                    ),
+                    if (showRecipient) ...[
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 5),
+                        child: Icon(Icons.arrow_forward, size: 12, color: c.muted),
+                      ),
+                      Flexible(
+                        child: Text(
+                          message.to,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: PulsarFonts.monoStyle(
+                            size: 12,
+                            weight: FontWeight.w700,
+                            color: c.peri,
+                          ),
+                        ),
+                      ),
+                    ],
+                    if (!message.read) ...[
+                      const SizedBox(width: 6),
+                      Container(
+                        width: 7,
+                        height: 7,
+                        decoration: BoxDecoration(
+                          color: c.accent,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
               ),
-              if (showRecipient) ...[
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 5),
-                  child: Icon(Icons.arrow_forward, size: 12, color: c.muted),
-                ),
-                Text(
-                  message.to,
-                  style: PulsarFonts.monoStyle(
-                    size: 12,
-                    weight: FontWeight.w700,
-                    color: c.peri,
-                  ),
-                ),
-              ],
-              if (!message.read) ...[
-                const SizedBox(width: 6),
-                Container(
-                  width: 7,
-                  height: 7,
-                  decoration: BoxDecoration(color: c.accent, shape: BoxShape.circle),
-                ),
-              ],
-              const Spacer(),
+              const SizedBox(width: 8),
               Text(
                 formatRelativeTime(message.date),
                 style: TextStyle(fontSize: 11, color: c.muted),
@@ -300,30 +324,46 @@ class InboxMessageCard extends StatelessWidget {
           ),
           const SizedBox(height: 10),
           Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
-              if (onPaste != null) ...[
-                FilledButton.icon(
-                  onPressed: onPaste,
-                  icon: const Icon(Icons.terminal, size: 15),
-                  label: const Text('Paste into prompt'),
-                  style: FilledButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                    textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
-                  ),
+              Expanded(
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    if (onPaste != null)
+                      FilledButton.icon(
+                        onPressed: onPaste,
+                        icon: const Icon(Icons.terminal, size: 15),
+                        label: const Text('Paste into prompt'),
+                        style: FilledButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 12,
+                            vertical: 6,
+                          ),
+                          textStyle: const TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    if (onReply != null)
+                      OutlinedButton.icon(
+                        onPressed: onReply,
+                        icon: const Icon(Icons.reply, size: 15),
+                        label: const Text('Reply'),
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 6,
+                          ),
+                          textStyle: const TextStyle(fontSize: 12),
+                        ),
+                      ),
+                  ],
                 ),
-                const SizedBox(width: 8),
-              ],
-              if (onReply != null)
-                OutlinedButton.icon(
-                  onPressed: onReply,
-                  icon: const Icon(Icons.reply, size: 15),
-                  label: const Text('Reply'),
-                  style: OutlinedButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                    textStyle: const TextStyle(fontSize: 12),
-                  ),
-                ),
-              const Spacer(),
+              ),
               PopupMenuButton<String>(
                 icon: Icon(Icons.more_horiz, size: 18, color: c.muted),
                 onSelected: (choice) {

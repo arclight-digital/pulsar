@@ -52,6 +52,7 @@ class _PulsarAgentsAppState extends State<PulsarAgentsApp>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       _appState.refresh(silent: true);
+      _appState.terminalPool.reconnectActiveIfDisconnected();
       _appState.startPolling();
     } else if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive) {
