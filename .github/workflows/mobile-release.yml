@@ -117,7 +117,7 @@ jobs:
     name: iOS Archive & TestFlight
     needs: test
     if: inputs.platform == 'both' || inputs.platform == 'ios'
-    runs-on: macos-15
+    runs-on: macos-26
     defaults:
       run:
         working-directory: mobile
