@@ -15,12 +15,10 @@ class TerminalStreamHandle {
   final Future<void> Function() _close;
 
   TerminalStreamHandle({
-    required void Function(Uint8List data) send,
-    required void Function(int cols, int rows) resize,
-    required Future<void> Function() close,
-  })  : _send = send,
-        _resize = resize,
-        _close = close;
+    required this._send,
+    required this._resize,
+    required this._close,
+  });
 
   void send(Uint8List data) => _send(data);
   void resize(int cols, int rows) => _resize(cols, rows);
