@@ -472,6 +472,11 @@ fn the_wheel_a_burst_of_events_is_one_question_to_tmux_and_the_lines_they_add_up
     assert_eq!(sent.len(), 1);
     assert!(sent[0][3..].join(" ").contains("15"), "{:?}", sent[0]);
     assert_eq!((t.wheel, t.scrolled), (0, true));
+    // scrolling a pane already in copy-mode also sets scrolled so typing leaves it
+    t.scrolled = false;
+    t.scroll(-1.0, 101.0, || Some("/dev/pts/9".into()));
+    let _ = t.go(true, "1 0 0 0", "%1", (5, 5));
+    assert!(t.scrolled);
 }
 
 #[test]

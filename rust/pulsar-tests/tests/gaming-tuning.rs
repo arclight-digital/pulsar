@@ -20,6 +20,7 @@ mod slice7;
 use slice7::*;
 
 const SYSCTL: &str = "system_files/usr/lib/sysctl.d/60-pulsar-gaming.conf";
+const AGENTS_SYSCTL: &str = "system_files/usr/lib/sysctl.d/60-pulsar-agents.conf";
 const TMPFILES: &str = "system_files/usr/lib/tmpfiles.d/60-pulsar-gaming.conf";
 const UDEV: &str = "system_files/usr/lib/udev/rules.d/60-pulsar-nvme.rules";
 const GAMEMODE: &str = "system_files/etc/gamemode.ini";
@@ -82,6 +83,23 @@ fn sysctl_the_file_parses() {
     }
     let r = parse_with("sysctl", &["-p", SYSCTL, "--dry-run"]);
     assert_eq!(r.status, 0, "{}", r.output);
+}
+
+#[test]
+fn sysctl_agents_raises_inotify_user_instances_without_overriding_watches() {
+    let f = read(AGENTS_SYSCTL);
+    let vals: Vec<i64> = f
+        .lines()
+        .filter_map(|l| l.strip_prefix("fs.inotify.max_user_instances = "))
+        .map(|v| v.parse().expect("an integer"))
+        .collect();
+    assert_eq!(vals.len(), 1, "{vals:?}");
+    assert!(vals[0] >= 1024, "{}", vals[0]);
+    assert!(!f.lines().any(|l| l.starts_with("fs.inotify.max_user_watches")));
+    if have("sysctl") {
+        let r = parse_with("sysctl", &["-p", AGENTS_SYSCTL, "--dry-run"]);
+        assert_eq!(r.status, 0, "{}", r.output);
+    }
 }
 
 // --- transparent hugepages --------------------------------------------------

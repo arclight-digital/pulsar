@@ -43,6 +43,7 @@ pub struct Term {
     pub started: i64,
     pub made: f64,
     pub sized: Cell<bool>,
+    pub sizing: Cell<bool>,
     pub resuming: Cell<bool>,
     pub hide_pending: Cell<bool>,
     pub view_tag: RefCell<Option<String>>,
@@ -2067,10 +2068,45 @@ impl Agents {
 
     fn drew(&self, t: &Rc<Term>) {
         // its tmux client is there once something is drawn: if it attached
-        // after its terminal was hidden, it still mustn't size the window
+        // after its terminal was hidden, it still mustn't size the window.
+        // Local views can emit contents-changed before `pulsar agent attach`
+        // finishes exec'ing tmux; retry until refresh-client sees the client.
         if !t.sized.get() {
-            t.sized.set(true);
-            self.sizes();
+            let remote = self.sessions.borrow().get(&t.name).and_then(|s| s.get_str_t("machine")).is_some();
+            if remote {
+                t.sized.set(true);
+                self.sizes();
+            } else if !t.sizing.get() {
+                if let Some(tty) = Agents::client_tty(&t.t) {
+                    let shown = self.term_stack.visible_child().as_ref() == Some(&t.container);
+                    let flag = if shown { "!ignore-size" } else { "ignore-size" };
+                    let argv = vec![
+                        "tmux".to_string(),
+                        "-L".into(),
+                        pulsar_gui::TMUX_SOCKET.clone(),
+                        "refresh-client".into(),
+                        "-t".into(),
+                        tty,
+                        "-f".into(),
+                        flag.into(),
+                    ];
+                    t.sizing.set(true);
+                    let (me, tt) = (self.me.clone(), Rc::downgrade(t));
+                    run(&argv, move |ok, _| {
+                        let Some(t) = tt.upgrade() else { return };
+                        t.sizing.set(false);
+                        if ok {
+                            t.sized.set(true);
+                            if let Some(a) = me.upgrade() {
+                                let now_shown = a.term_stack.visible_child().as_ref() == Some(&t.container);
+                                if now_shown != shown {
+                                    a.sizes();
+                                }
+                            }
+                        }
+                    });
+                }
+            }
         }
         if t.resuming.get() && !t.hide_pending.get() {
             t.hide_pending.set(true);
@@ -2127,6 +2163,7 @@ impl Agents {
             started: Agents::now(),
             made: monotonic(),
             sized: Cell::new(false),
+            sizing: Cell::new(false),
             resuming: Cell::new(false),
             hide_pending: Cell::new(false),
             view_tag: RefCell::new(None),
@@ -2237,20 +2274,13 @@ impl Agents {
                 true
             }
             TermKey::LeaveScroll => {
-                if t.wheel_keys.get() {
-                    // another machine's view: the leave key goes first, in
-                    // the same stream as the key (dropped there out of it)
-                    t.t.feed_child(logic::WHEEL_KEY_CANCEL);
-                    return false;
-                }
-                let mut effs = Vec::new();
-                let tty = || Agents::client_tty(&t.t);
-                let pane = t.wheel.borrow_mut().pane(monotonic(), tty, &mut effs);
-                self.wheel_effs(t, effs);
-                if let Some(p) = pane {
-                    // not waited for: tmux leaves copy mode before it reads the key VTE sends it next
-                    spawn_async(&logic::leave_scroll_argv(&p));
-                }
+                // Send User92 in-band before VTE writes the keystroke so tmux
+                // always exits copy-mode before reading the key (avoids racing
+                // an async `tmux send -X cancel` against keys like `g` that
+                // open copy-mode's bottom prompt). Local views bind User92 in
+                // atmux_view and drop it when not in copy-mode, just like
+                // remote views with wheel_keys.
+                t.t.feed_child(logic::WHEEL_KEY_CANCEL);
                 false
             }
             TermKey::Copy => {
@@ -2312,11 +2342,7 @@ impl Agents {
             *t.view_sent.borrow_mut() = v.view_sent.clone();
         }
         for c in cmds {
-            if c[0] == "tmux" {
-                spawn_async(&c);
-            } else {
-                spawn_async_quiet(&c);
-            }
+            spawn_async_quiet(&c);
         }
     }
 

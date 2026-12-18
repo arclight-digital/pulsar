@@ -373,7 +373,7 @@ impl Wheel {
         let (mode, mouse, sgr, alt) = (words[0], words[1], words[2], words[3]);
         let mut effs = Vec::new();
         if let Some(cmd) = logic::wheel_command(pane, lines < 0, lines.abs(), mode == "1", mouse == "1" && sgr == "1", alt == "1", cell) {
-            if lines < 0 && mode != "1" && cmd[0] == "copy-mode" {
+            if mode == "1" || (lines < 0 && cmd[0] == "copy-mode") {
                 self.scrolled = true;
             }
             let mut a = tmux(&[]);
