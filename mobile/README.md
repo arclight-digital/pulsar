@@ -91,3 +91,45 @@ implemented yet.
    # Archive for TestFlight:
    flutter build ipa
    ```
+
+## Store releases
+
+Both Android and iOS use the unified app identifier
+`digital.arclight.pulsar.agents`.
+
+### Local Android upload keystore
+
+Generate an upload keystore once (keep the `.jks` file and passwords outside
+git; `android/.gitignore` excludes `key.properties` and `*.jks`):
+
+```bash
+keytool -genkey -v -keystore ~/pulsar-upload.jks \
+  -keyalg RSA -keysize 2048 -validity 10000 -alias upload
+```
+
+Point `mobile/android/key.properties` at it (or pass `ANDROID_KEYSTORE_PATH`,
+`ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, and `ANDROID_KEY_PASSWORD` in
+the environment):
+
+```properties
+storeFile=/path/to/pulsar-upload.jks
+storePassword=...
+keyAlias=upload
+keyPassword=...
+```
+
+Then run `flutter build appbundle --release` for Google Play.
+
+### GitHub Actions release workflow
+
+`.github/workflows/mobile-release.yml` runs on `workflow_dispatch` to build
+signed Android `.aab`/`.apk` artifacts on `ubuntu-latest` and archive + upload
+iOS builds to TestFlight via Apple cloud signing on `macos-15`.
+
+Repository secrets used by the workflow:
+
+- **Android:** `ANDROID_KEYSTORE_BASE64` (`base64 -w0 pulsar-upload.jks`),
+  `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`.
+- **iOS / TestFlight:** `APPLE_TEAM_ID` (10-character Team ID), `ASC_KEY_ID`,
+  `ASC_ISSUER_ID`, `ASC_KEY_P8` (contents of the App Store Connect API `.p8`
+  key with App Manager or Admin role).

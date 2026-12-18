@@ -1,3 +1,5 @@
+import 'dart:convert';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -92,6 +94,104 @@ void main() {
       expect(pool.peekShell(HostConfig.demo.id, 'rpi-port'), isNull);
 
       pool.dispose();
+      client.dispose();
+    });
+  });
+
+  group('DemoPulsarClient simulator', () {
+    test('returns per-session diffs, supports lastTurnOnly, and includes an archived session', () async {
+      final client = DemoPulsarClient();
+
+      final sessions = await client.listSessions();
+      expect(sessions.where((s) => s.isArchived).map((s) => s.name), contains('shader-v2'));
+
+      final rpiAll = UnifiedDiffParser.parse(
+        await client.fetchDiff('rpi-port', lastTurnOnly: false),
+      );
+      final rpiLast = UnifiedDiffParser.parse(
+        await client.fetchDiff('rpi-port', lastTurnOnly: true),
+      );
+      expect(rpiAll.length, 2);
+      expect(rpiLast.length, 1);
+      expect(rpiLast.first.fileName, 'pair.rs');
+
+      final contrastAll = UnifiedDiffParser.parse(
+        await client.fetchDiff('theme-contrast', lastTurnOnly: false),
+      );
+      expect(contrastAll.map((f) => f.fileName), containsAll(['palette.rs', 'theme.toml']));
+
+      final notesAll = UnifiedDiffParser.parse(
+        await client.fetchDiff('release-notes', lastTurnOnly: false),
+      );
+      expect(notesAll.map((f) => f.fileName), containsAll(['agents.astro', 'CHANGELOG.md']));
+
+      client.dispose();
+    });
+
+    test('handles agent line editing, backspace, review comments, and waiting approval', () async {
+      final client = DemoPulsarClient();
+      final out = StringBuffer();
+      final handle = await client.attachTerminal(
+        session: 'rpi-port',
+        cols: 100,
+        rows: 30,
+        onOutput: (bytes) => out.write(utf8.decode(bytes)),
+        onClose: () {},
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(out.toString(), contains('Waiting for your reply'));
+
+      // Type "yex", backspace once, type "s" + enter -> submits "yes"
+      handle.send(Uint8List.fromList(utf8.encode('yex')));
+      handle.send(Uint8List.fromList([0x7F]));
+      handle.send(Uint8List.fromList(utf8.encode('s\r')));
+      expect(out.toString(), contains('pulsar-build rootfs'));
+
+      final updated = (await client.listSessions())
+          .firstWhere((s) => s.name == 'rpi-port');
+      expect(updated.state, SessionState.running);
+
+      // Submit a structured review comment
+      handle.send(Uint8List.fromList(
+        utf8.encode('rust/pulsar-cli/src/pair.rs:45: check ipv6 brackets\r'),
+      ));
+      expect(out.toString(), contains('applied review note: "check ipv6 brackets"'));
+
+      await handle.close();
+      client.dispose();
+    });
+
+    test('runs interactive bottom shell commands reflecting live reverted files', () async {
+      final client = DemoPulsarClient();
+      final out = StringBuffer();
+      final shell = await client.openShell(
+        directory: '/var/home/demo/projects/pulsar',
+        cols: 100,
+        rows: 16,
+        onOutput: (bytes) => out.write(utf8.decode(bytes)),
+        onClose: () {},
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(out.toString(), contains('demo@pulsar'));
+
+      shell.send(Uint8List.fromList(utf8.encode('pwd\r')));
+      expect(out.toString(), contains('/var/home/demo/projects/pulsar'));
+
+      shell.send(Uint8List.fromList(utf8.encode('git status\r')));
+      expect(out.toString(), contains('rust/pulsar-cli/src/pair.rs'));
+
+      await client.revertFile(
+        session: 'rpi-port',
+        path: 'rust/pulsar-cli/src/pair.rs',
+      );
+      out.clear();
+      shell.send(Uint8List.fromList(utf8.encode('git status\r')));
+      expect(out.toString(), isNot(contains('rust/pulsar-cli/src/pair.rs')));
+
+      shell.send(Uint8List.fromList(utf8.encode('pulsar doctor\r')));
+      expect(out.toString(), contains('image signature verified'));
+
+      await shell.close();
       client.dispose();
     });
   });

@@ -26,7 +26,7 @@
 			<key>CFBundleTypeRole</key>
 			<string>Viewer</string>
 			<key>CFBundleURLName</key>
-			<string>digital.arclight.PulsarAgents.pair</string>
+			<string>digital.arclight.pulsar.agents.pair</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
 				<string>pulsar-pair</string>

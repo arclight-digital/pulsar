@@ -1,4 +1,4 @@
-package digital.arclight.pulsar_agents
+package digital.arclight.pulsar.agents
 
 import io.flutter.embedding.android.FlutterActivity
 
