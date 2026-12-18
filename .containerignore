@@ -10,6 +10,7 @@
 # Cargo's build output (build/pulsar-build/target): the pulsar-build stage
 # builds its own.
 **/target
-# iOS companion app prototype (built in Xcode on macOS, never in the Linux image).
+# Mobile companion apps (built on macOS/Android SDK, never in the Linux image).
 ios
+mobile
 

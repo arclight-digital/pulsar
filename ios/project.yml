@@ -51,4 +51,4 @@ targets:
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
         INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Pulsar Agents connects over SSH to Pulsar machines on your local network or Tailscale."
-        INFOPLIST_KEY_NSCameraUsageDescription: "Pulsar Agents scans the pairing code your Pulsar machine shows."
+        INFOPLIST_KEY_NSCameraUsageDescription: "Pulsar Agents uses the camera to scan the pairing QR code shown by Pair a Phone on your Pulsar machine."

@@ -64,11 +64,13 @@ enum PairingError: LocalizedError {
         case .notACode:
             return "That isn't a Pulsar pairing code. Show one on the machine with Pair a Phone, or pulsar machine pair."
         case .unreachable(let detail):
-            return "Couldn't reach the machine at any of its addresses. Is this phone on the same network or Tailscale? (\(detail))"
+            let base = "Couldn't reach the machine at any of its addresses. Check that this device is on the same network or Tailscale."
+            let extra = detail.trimmingCharacters(in: .whitespacesAndNewlines)
+            return extra.isEmpty ? base : "\(base) (\(extra))"
         case .refused(let message):
             return message
         case .wrongHostKey(let address):
-            return "\(address) answered with a different host key than the one in the code, so nothing was sent. Something between this phone and the machine may be posing as it; pair on a network you trust."
+            return "\(address) answered with a different host key than the one in the code, so nothing was sent. Something between this device and the machine may be posing as it. Pair on a network you trust."
         }
     }
 }
