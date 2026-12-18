@@ -35,7 +35,7 @@ if (System.getenv("ANDROID_REQUIRE_RELEASE_SIGNING") == "1" && !hasReleaseSignin
 
 android {
     namespace = "digital.arclight.pulsar.agents"
-    compileSdk = flutter.compileSdkVersion
+    compileSdk = maxOf(36, flutter.compileSdkVersion)
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
@@ -46,8 +46,9 @@ android {
     defaultConfig {
         applicationId = "digital.arclight.pulsar.agents"
         // Android API 23+ required for EncryptedSharedPreferences (Keystore) and CameraX.
-        minSdk = flutter.minSdkVersion
-        targetSdk = 35
+        minSdk = maxOf(23, flutter.minSdkVersion)
+        // Google Play requires Android 16 (API 36) or higher for new submissions.
+        targetSdk = maxOf(36, flutter.targetSdkVersion)
         versionCode = flutter.versionCode
         versionName = flutter.versionName
     }
