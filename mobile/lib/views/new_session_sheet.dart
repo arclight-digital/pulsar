@@ -1,5 +1,5 @@
 import 'package:collection/collection.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import '../models/pulsar_models.dart';
 import '../state/app_state.dart';
 import '../theme/pulsar_theme.dart';

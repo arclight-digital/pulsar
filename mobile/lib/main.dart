@@ -1,6 +1,6 @@
 import 'dart:async';
 import 'package:app_links/app_links.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'ssh/phone_pairing.dart';
 import 'state/app_state.dart';
 import 'theme/pulsar_theme.dart';
