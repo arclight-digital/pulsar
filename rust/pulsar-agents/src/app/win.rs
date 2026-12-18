@@ -418,11 +418,15 @@ impl Agents {
         let status = StatusBar::new(me.clone());
         center.append(&status.outer);
         let rail = Rail::new(me.clone());
+        // pin_sidebar keeps libadwaita from auto-opening the Changes rail when
+        // widening past the 1000sp breakpoint; shrinking below it still tucks
+        // an open rail away via connect_collapsed_notify below.
         let overlay = adw::OverlaySplitView::builder()
             .content(&center)
             .sidebar(&rail.widget)
             .sidebar_position(gtk::PackType::End)
             .show_sidebar(false)
+            .pin_sidebar(true)
             .min_sidebar_width(340.0)
             .max_sidebar_width(560.0)
             .sidebar_width_fraction(0.4)
@@ -670,6 +674,11 @@ impl Agents {
                 if let Some(a) = me.upgrade() {
                     a.shell_moved()
                 }
+            }
+        });
+        overlay.connect_collapsed_notify(|o| {
+            if o.is_collapsed() {
+                o.set_show_sidebar(false);
             }
         });
         overlay.connect_show_sidebar_notify({

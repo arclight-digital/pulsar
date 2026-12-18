@@ -813,6 +813,48 @@ fn sidebar_scroll_shadows_only_appear_when_overflowing_in_that_direction(e: &Env
     a.window.destroy();
 }
 
+fn the_changes_rail_stays_closed_when_widening_from_a_collapsed_window(e: &Env) {
+    e.sessions(r#"[{"name": "s1", "agent": "claude", "state": "running", "project": "/p", "started": 100}]"#);
+    let a = e.window();
+    assert!(until(|| a.sessions.borrow().contains("s1")), "never listed");
+    assert!(!a.overlay.shows_sidebar(), "rail opened on startup");
+    assert!(!a.rail_toggle.is_active(), "toggle active on startup");
+
+    // Collapsing and uncollapsing while closed (narrow -> maximized) leaves the rail closed.
+    a.overlay.set_collapsed(true);
+    pump();
+    assert!(!a.overlay.shows_sidebar());
+    a.overlay.set_collapsed(false);
+    pump();
+    assert!(!a.overlay.shows_sidebar(), "rail auto-opened on uncollapse");
+    assert!(!a.rail_toggle.is_active(), "toggle activated on uncollapse");
+
+    // Shrinking while open tucks the rail away, and widening again keeps it closed.
+    a.rail_toggle.set_active(true);
+    pump();
+    assert!(a.overlay.shows_sidebar());
+    a.overlay.set_collapsed(true);
+    pump();
+    assert!(!a.overlay.shows_sidebar(), "open rail stayed over content on collapse");
+    assert!(!a.rail_toggle.is_active());
+    a.overlay.set_collapsed(false);
+    pump();
+    assert!(!a.overlay.shows_sidebar(), "tucked rail reopened on uncollapse");
+
+    // Opening the rail while collapsed (overlay mode) keeps it open when docking wide.
+    a.overlay.set_collapsed(true);
+    pump();
+    a.rail_toggle.set_active(true);
+    pump();
+    assert!(a.overlay.shows_sidebar());
+    a.overlay.set_collapsed(false);
+    pump();
+    assert!(a.overlay.shows_sidebar(), "open overlay rail closed when widening");
+    assert!(a.rail_toggle.is_active());
+
+    a.window.destroy();
+}
+
 fn main() {
     if std::env::var_os("WAYLAND_DISPLAY").is_none() && std::env::var_os("DISPLAY").is_none() {
         println!("skip: no display");
@@ -856,6 +898,7 @@ fn main() {
         ("sidebar scroll shadows only appear when overflowing in that direction ...", sidebar_scroll_shadows_only_appear_when_overflowing_in_that_direction),
         ("commenting on a diff line ...", commenting_on_a_diff_line_the_footer_names_the_cursors_line_a_right_click_or_enter_on_a_changed_line_opens_the_comment_for_it_never_on_a_header),
         ("the Changes rail shows only the newest answer ...", the_changes_rail_shows_only_the_newest_answer_an_earlier_scopes_file_list_or_an_earlier_files_diff_that_answers_late_is_dropped),
+        ("the Changes rail stays closed when widening from a collapsed window", the_changes_rail_stays_closed_when_widening_from_a_collapsed_window),
         ("the app: a renamed session's icon ...", the_app_a_renamed_sessions_icon_comes_from_its_icon_seed_else_its_name),
         ("a terminal's right-click menu ...", a_terminals_right_click_menu_copy_once_something_is_selected_paste_select_all_only_in_a_shell_which_keeps_its_own_scrollback),
         ("a terminal's hyperlinks, regex URLs, search, and OSC 9;4 progress work in VTE ...", a_terminals_hyperlinks_regex_urls_search_and_osc_progress_work_in_vte),
