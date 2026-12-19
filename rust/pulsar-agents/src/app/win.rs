@@ -114,6 +114,9 @@ pub struct Agents {
     pub side_head: adw::HeaderBar,
     pub primary_menu: gtk::MenuButton,
     pub list: gtk::ListBox,
+    pub list_scroll: gtk::ScrolledWindow,
+    pending_scroll: Cell<Option<f64>>,
+    scroll_restore_gen: Cell<u64>,
     pub empty: gtk::Label,
     pub side_stack: gtk::Stack,
     pub archived_button: gtk::Button,
@@ -736,6 +739,9 @@ impl Agents {
             side_head,
             primary_menu,
             list,
+            list_scroll,
+            pending_scroll: Cell::new(None),
+            scroll_restore_gen: Cell::new(0),
             empty,
             side_stack,
             archived_button,
@@ -1438,8 +1444,29 @@ impl Agents {
             .map(|(p, ss)| (p.clone(), !filtering && collapsed.contains(p), ss.iter().map(|s| s.get_str("name").unwrap_or_default().to_string()).collect()))
             .collect();
         let now = Agents::now();
-        if Some(&shape) != self.shape.borrow().as_ref() && self.drag.borrow().is_none() {
+        let rebuilt = Some(&shape) != self.shape.borrow().as_ref() && self.drag.borrow().is_none();
+        let mut saved_scroll = None;
+        if rebuilt {
             // (not under a drag: the list is put back together when it ends)
+            // Keep the sidebar's scroll position and focus across the rebuild:
+            // removing the focused row otherwise lets GtkViewport's scroll-to-focus
+            // jump back to the top row.
+            let had_rows = self.list.first_child().is_some();
+            if had_rows {
+                let vadj = self.list_scroll.vadjustment();
+                let y = self.pending_scroll.get().unwrap_or_else(|| vadj.value());
+                if y > vadj.lower() {
+                    saved_scroll = Some(y);
+                }
+            }
+            let focused = self.list.focus_child().and_then(|w| match self.classify(&w) {
+                Some(ListRow::Project(p)) => Some((true, p.project.clone())),
+                Some(ListRow::Session(s)) => Some((false, s.name.clone())),
+                _ => None,
+            });
+            if let Some(vp) = self.list_scroll.child().and_downcast::<gtk::Viewport>() {
+                vp.set_scroll_to_focus(false);
+            }
             *self.shape.borrow_mut() = Some(shape);
             while let Some(r) = self.list.first_child() {
                 self.list.remove(&r);
@@ -1467,6 +1494,19 @@ impl Agents {
             }
             *self.rows.borrow_mut() = rows;
             *self.project_rows.borrow_mut() = prows;
+            match focused {
+                Some((true, p)) => {
+                    if let Some(pr) = self.project_rows.borrow().iter().find(|pr| pr.project == p) {
+                        pr.row.grab_focus();
+                    }
+                }
+                Some((false, n)) => {
+                    if let Some(r) = self.rows.borrow().get(&n) {
+                        r.row.grab_focus();
+                    }
+                }
+                None => {}
+            }
         }
         let unseen = self.unseen.borrow().clone();
         for (_, ss) in &groups {
@@ -1494,6 +1534,30 @@ impl Agents {
         let cur = self.current.borrow().clone();
         if let Some(r) = cur.and_then(|c| self.rows.borrow().get(&c).cloned()) {
             self.list.select_row(Some(&r.row));
+        }
+        if rebuilt {
+            let gen = self.scroll_restore_gen.get().wrapping_add(1);
+            self.scroll_restore_gen.set(gen);
+            self.pending_scroll.set(saved_scroll);
+            if let Some(scroll_y) = saved_scroll {
+                self.list_scroll.vadjustment().set_value(scroll_y);
+            }
+            let me = self.me.clone();
+            glib::idle_add_local_once(move || {
+                let Some(a) = me.upgrade() else { return };
+                if a.scroll_restore_gen.get() != gen {
+                    return;
+                }
+                a.pending_scroll.set(None);
+                if let Some(scroll_y) = saved_scroll {
+                    let vadj = a.list_scroll.vadjustment();
+                    let max = (vadj.upper() - vadj.page_size()).max(vadj.lower());
+                    vadj.set_value(scroll_y.clamp(vadj.lower(), max));
+                }
+                if let Some(vp) = a.list_scroll.child().and_downcast::<gtk::Viewport>() {
+                    vp.set_scroll_to_focus(true);
+                }
+            });
         }
     }
 

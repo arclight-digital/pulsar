@@ -813,6 +813,75 @@ fn sidebar_scroll_shadows_only_appear_when_overflowing_in_that_direction(e: &Env
     a.window.destroy();
 }
 
+fn expanding_or_collapsing_a_group_keeps_the_sidebars_scroll_position(e: &Env) {
+    let mut items = Vec::new();
+    for g in 1..=8 {
+        for s in 1..=3 {
+            let id = g * 10 + s;
+            items.push(format!(
+                r#"{{"name": "s{id}", "agent": "claude", "state": "running", "project": "/p{g}", "started": {}}}"#,
+                400 - id
+            ));
+        }
+    }
+    e.sessions(&format!("[{}]", items.join(",")));
+    let a = e.window();
+    a.window.set_default_size(1200, 520);
+    assert!(until(|| a.sessions.borrow().contains("s83")), "groups never listed");
+    let sw = a.list.ancestor(gtk::ScrolledWindow::static_type()).and_downcast::<gtk::ScrolledWindow>().expect("sidebar ScrolledWindow");
+    let vadj = sw.vadjustment();
+    assert!(until(|| sw.height() > 0 && vadj.upper() > vadj.page_size() + 200.0), "sidebar never overflowed");
+
+    // Open a session near the top of the sidebar (the typical real-world state),
+    // then scroll well down the sidebar to inspect and fold a lower group.
+    a.show_session("s11", false);
+    pump();
+    let target = ((vadj.upper() - vadj.page_size()) * 0.65).round();
+    vadj.set_value(target);
+    pump();
+    assert!((vadj.value() - target).abs() < 2.0, "did not scroll to target {target}, got {}", vadj.value());
+
+    // Collapse /p6 by activating its project row (as a click or Enter does).
+    let row = a.project_rows.borrow().iter().find(|p| p.project == "/p6").expect("p6 row").row.clone();
+    row.grab_focus();
+    pump();
+    vadj.set_value(target);
+    pump();
+    row.emit_by_name::<()>("activate", &[]);
+    let t0 = Instant::now();
+    until(|| t0.elapsed() > Duration::from_millis(200));
+    assert!(a.collapsed.borrow().contains("/p6"), "/p6 should be collapsed");
+    let after_collapse = vadj.value();
+    assert!(
+        (after_collapse - target).abs() < 5.0,
+        "collapsing /p6 moved the sidebar scroll: was {target}, now {after_collapse}"
+    );
+    let p6_after = a.project_rows.borrow().iter().find(|p| p.project == "/p6").expect("p6 row after collapse").row.clone();
+    assert_eq!(
+        a.list.focus_child().as_ref(),
+        Some(p6_after.upcast_ref::<gtk::Widget>()),
+        "focus should stay on the toggled /p6 heading"
+    );
+
+    // Expand /p6 again: scroll position and focus must stay put, not jump to 0.
+    p6_after.emit_by_name::<()>("activate", &[]);
+    let t1 = Instant::now();
+    until(|| t1.elapsed() > Duration::from_millis(200));
+    assert!(!a.collapsed.borrow().contains("/p6"), "/p6 should be expanded");
+    let after_expand = vadj.value();
+    assert!(
+        (after_expand - after_collapse).abs() < 5.0,
+        "expanding /p6 moved the sidebar scroll: was {after_collapse}, now {after_expand}"
+    );
+    let p6_expanded = a.project_rows.borrow().iter().find(|p| p.project == "/p6").expect("p6 row after expand").row.clone();
+    assert_eq!(
+        a.list.focus_child().as_ref(),
+        Some(p6_expanded.upcast_ref::<gtk::Widget>()),
+        "focus should stay on /p6 after expanding"
+    );
+    a.window.destroy();
+}
+
 fn the_changes_rail_stays_closed_when_widening_from_a_collapsed_window(e: &Env) {
     e.sessions(r#"[{"name": "s1", "agent": "claude", "state": "running", "project": "/p", "started": 100}]"#);
     let a = e.window();
@@ -896,6 +965,7 @@ fn main() {
         ("the narrowed list is 70 wide ...", the_narrowed_list_is_70_wide_a_banner_that_isnt_shown_takes_no_room_in_it),
         ("sidebar v2 shows agent tags, context %, counts, and filters ...", sidebar_v2_shows_agent_tags_context_pct_project_counts_and_filters_sessions),
         ("sidebar scroll shadows only appear when overflowing in that direction ...", sidebar_scroll_shadows_only_appear_when_overflowing_in_that_direction),
+        ("expanding or collapsing a group keeps the sidebar's scroll position", expanding_or_collapsing_a_group_keeps_the_sidebars_scroll_position),
         ("commenting on a diff line ...", commenting_on_a_diff_line_the_footer_names_the_cursors_line_a_right_click_or_enter_on_a_changed_line_opens_the_comment_for_it_never_on_a_header),
         ("the Changes rail shows only the newest answer ...", the_changes_rail_shows_only_the_newest_answer_an_earlier_scopes_file_list_or_an_earlier_files_diff_that_answers_late_is_dropped),
         ("the Changes rail stays closed when widening from a collapsed window", the_changes_rail_stays_closed_when_widening_from_a_collapsed_window),
