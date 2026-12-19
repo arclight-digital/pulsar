@@ -653,4 +653,59 @@ void main() {
 
     state.dispose();
   });
+
+  testWidgets('Demo mode is off by default, toggleable in options menu, and auto-hidden on pairing',
+      (tester) async {
+    await _setSurfaceSize(tester, const Size(390, 844));
+
+    final state = AppState();
+    await state.init();
+    expect(state.demoModeEnabled, isFalse);
+    expect(state.hosts, isEmpty);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: PulsarTheme.build(Brightness.dark),
+        home: HomeScreen(appState: state, onConsumedPairCode: () {}),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Pair a Pulsar machine'), findsOneWidget);
+    expect(find.byKey(const ValueKey('onboarding-demo-button')), findsOneWidget);
+
+    // Enable demo mode from the quiet onboarding button
+    await tester.tap(find.byKey(const ValueKey('onboarding-demo-button')));
+    await tester.pumpAndSettle();
+
+    expect(state.demoModeEnabled, isTrue);
+    expect(find.text('Demo machine'), findsOneWidget);
+    expect(find.text('Raspberry Pi 4 arm64 image'), findsOneWidget);
+
+    // Toggle demo mode back off via the header options menu
+    await tester.tap(find.byKey(const ValueKey('sidebar-options-menu')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Demo mode'));
+    await tester.pumpAndSettle();
+
+    expect(state.demoModeEnabled, isFalse);
+    expect(state.hosts, isEmpty);
+    expect(find.text('Pair a Pulsar machine'), findsOneWidget);
+
+    // Re-enable demo mode, then save a real host -> demo mode auto-disables
+    await state.setDemoMode(true);
+    expect(state.demoModeEnabled, isTrue);
+    const realHost = HostConfig(
+      id: 'desktop-1',
+      label: 'Desktop',
+      hostname: '10.0.0.5',
+      username: 'proto',
+    );
+    await state.saveHost(realHost, refreshNow: false);
+
+    expect(state.demoModeEnabled, isFalse);
+    expect(state.hosts.map((h) => h.id), ['desktop-1']);
+
+    state.dispose();
+  });
 }

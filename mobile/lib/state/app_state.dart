@@ -10,6 +10,7 @@ import 'terminal_pool.dart';
 
 class AppState extends ChangeNotifier {
   static const _hostsPrefsKey = 'pulsar.mobile.hosts.v1';
+  static const _demoModePrefsKey = 'pulsar.mobile.demoMode.v1';
   static const _fontSizePrefsKey = 'pulsar.mobile.terminal.fontSize';
   static const _themeModePrefsKey = 'pulsar.mobile.themeMode';
   static const _collapsedProjectsPrefsKey = 'pulsar.mobile.collapsedProjects.v1';
@@ -20,7 +21,8 @@ class AppState extends ChangeNotifier {
 
   final TerminalPool terminalPool = TerminalPool();
 
-  List<HostConfig> _hosts = [HostConfig.demo];
+  List<HostConfig> _realHosts = [];
+  bool _demoModeEnabled = false;
 
   /// Active single-host filter, or `null` when viewing all paired machines together.
   String? _selectedHostId;
@@ -53,9 +55,12 @@ class AppState extends ChangeNotifier {
   Timer? _toastTimer;
   Timer? _pollTimer;
 
-  List<HostConfig> get hosts => List.unmodifiable(_hosts);
+  List<HostConfig> get hosts => List.unmodifiable(
+        _demoModeEnabled ? [..._realHosts, HostConfig.demo] : _realHosts,
+      );
+  bool get demoModeEnabled => _demoModeEnabled;
   String? get selectedHostId => _allHostsMode ? null : _selectedHostId;
-  bool get allHostsMode => _allHostsMode && _hosts.length > 1;
+  bool get allHostsMode => _allHostsMode && hosts.length > 1;
   SidebarDestination? get destination => _destination;
   List<PulsarSession> get sessions => List.unmodifiable(_sessions);
   List<PulsarSession> get archivedSessions =>
@@ -79,16 +84,17 @@ class AppState extends ChangeNotifier {
   /// The selected host, or the first host when in unified all-hosts mode (used
   /// as the default machine for starting a new session).
   HostConfig? get selectedHost {
+    final active = hosts;
     if (_selectedHostId != null) {
-      final found = _hosts.where((h) => h.id == _selectedHostId).firstOrNull;
+      final found = active.where((h) => h.id == _selectedHostId).firstOrNull;
       if (found != null) return found;
     }
-    return _hosts.firstOrNull;
+    return active.firstOrNull;
   }
 
   HostConfig? hostById(String? id) {
     if (id == null) return null;
-    return _hosts.where((h) => h.id == id).firstOrNull;
+    return hosts.where((h) => h.id == id).firstOrNull;
   }
 
   HostConfig? hostForSession(PulsarSession session) =>
@@ -158,24 +164,27 @@ class AppState extends ChangeNotifier {
   void registerTransport(HostConfig host, PulsarTransport transport) {
     _clients.remove(host.id)?.dispose();
     _clients[host.id] = transport;
-    if (!_hosts.any((h) => h.id == host.id)) {
-      _hosts = [..._hosts, host];
+    if (host.id == HostConfig.demo.id) {
+      _demoModeEnabled = true;
+    } else if (!_realHosts.any((h) => h.id == host.id)) {
+      _realHosts = [..._realHosts, host];
     }
     notifyListeners();
   }
 
   Future<void> init() async {
     final prefs = await SharedPreferences.getInstance();
+    _demoModeEnabled = prefs.getBool(_demoModePrefsKey) ?? false;
     final rawHosts = prefs.getString(_hostsPrefsKey);
     if (rawHosts != null && rawHosts.isNotEmpty) {
       try {
-        final list = (jsonDecode(rawHosts) as List<dynamic>)
+        _realHosts = (jsonDecode(rawHosts) as List<dynamic>)
             .whereType<Map<String, dynamic>>()
             .map(HostConfig.fromJson)
+            .where((h) => !h.isDemo)
             .toList();
-        if (list.isNotEmpty) _hosts = list;
       } catch (_) {
-        _hosts = [HostConfig.demo];
+        _realHosts = [];
       }
     }
     _terminalFontSize =
@@ -196,7 +205,7 @@ class AppState extends ChangeNotifier {
     _railWidth = (prefs.getDouble(_railWidthPrefsKey) ?? 400.0).clamp(320.0, 560.0);
     _shellHeight =
         (prefs.getDouble(_shellHeightPrefsKey) ?? 220.0).clamp(140.0, 420.0);
-    _selectedHostId ??= _hosts.first.id;
+    _selectedHostId ??= hosts.firstOrNull?.id;
     notifyListeners();
     await refresh();
     startPolling();
@@ -215,6 +224,9 @@ class AppState extends ChangeNotifier {
   }
 
   void selectHost(String hostId) {
+    if (hostId == HostConfig.demo.id && !_demoModeEnabled) {
+      _demoModeEnabled = true;
+    }
     if (!_allHostsMode && _selectedHostId == hostId) return;
     _allHostsMode = false;
     _selectedHostId = hostId;
@@ -225,8 +237,34 @@ class AppState extends ChangeNotifier {
     refresh();
   }
 
+  Future<void> setDemoMode(bool enabled) async {
+    if (_demoModeEnabled == enabled) return;
+    _demoModeEnabled = enabled;
+    if (enabled) {
+      _allHostsMode = false;
+      _selectedHostId = HostConfig.demo.id;
+      _destination = null;
+      _errorMessage = null;
+      terminalPool.markActiveAgent(null);
+    } else {
+      terminalPool.removeHost(HostConfig.demo.id);
+      _clients.remove(HostConfig.demo.id)?.dispose();
+      _connectionStates.remove(HostConfig.demo.id);
+      if (hosts.length <= 1) _allHostsMode = false;
+      if (_selectedHostId == HostConfig.demo.id) {
+        _selectedHostId = _realHosts.firstOrNull?.id;
+        _destination = null;
+      }
+      _errorMessage = null;
+    }
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_demoModePrefsKey, enabled);
+    await refresh();
+  }
+
   void selectAllHosts() {
-    if (_hosts.length <= 1) return;
+    if (hosts.length <= 1) return;
     if (_allHostsMode) return;
     _allHostsMode = true;
     _errorMessage = null;
@@ -390,7 +428,7 @@ class AppState extends ChangeNotifier {
 
   Future<void> refresh({bool silent = false}) async {
     final targets = allHostsMode
-        ? List<HostConfig>.of(_hosts)
+        ? List<HostConfig>.of(hosts)
         : [if (selectedHost != null) selectedHost!];
 
     if (targets.isEmpty) {
@@ -710,33 +748,54 @@ class AppState extends ChangeNotifier {
 
   // MARK: - Host Management
 
-  Future<void> saveHost(HostConfig host) async {
-    final idx = _hosts.indexWhere((h) => h.id == host.id);
+  Future<void> saveHost(HostConfig host, {bool refreshNow = true}) async {
+    if (host.isDemo) {
+      await setDemoMode(true);
+      return;
+    }
+    final idx = _realHosts.indexWhere((h) => h.id == host.id);
     if (idx != -1) {
-      _hosts[idx] = host;
+      _realHosts[idx] = host;
     } else {
-      _hosts = [..._hosts, host];
+      _realHosts = [..._realHosts, host];
+    }
+    var disabledDemo = false;
+    if (_demoModeEnabled) {
+      _demoModeEnabled = false;
+      disabledDemo = true;
+      terminalPool.removeHost(HostConfig.demo.id);
+      _clients.remove(HostConfig.demo.id)?.dispose();
+      _connectionStates.remove(HostConfig.demo.id);
     }
     terminalPool.removeHost(host.id);
     _clients.remove(host.id)?.dispose();
     _connectionStates[host.id] = HostConnectionState.idle;
     _selectedHostId = host.id;
-    if (_hosts.length <= 1) _allHostsMode = false;
+    if (hosts.length <= 1) _allHostsMode = false;
     _destination = null;
     notifyListeners();
     await _persistHosts();
-    await refresh();
+    if (disabledDemo) {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_demoModePrefsKey, false);
+    }
+    if (refreshNow) {
+      await refresh();
+    }
   }
 
   Future<void> deleteHost(HostConfig host) async {
-    if (host.isDemo) return;
-    _hosts = _hosts.where((h) => h.id != host.id).toList();
+    if (host.isDemo) {
+      await setDemoMode(false);
+      return;
+    }
+    _realHosts = _realHosts.where((h) => h.id != host.id).toList();
     terminalPool.removeHost(host.id);
     _clients.remove(host.id)?.dispose();
     _connectionStates.remove(host.id);
-    if (_hosts.length <= 1) _allHostsMode = false;
+    if (hosts.length <= 1) _allHostsMode = false;
     if (_selectedHostId == host.id) {
-      _selectedHostId = _hosts.firstOrNull?.id;
+      _selectedHostId = hosts.firstOrNull?.id;
       _destination = null;
     }
     notifyListeners();
@@ -748,7 +807,7 @@ class AppState extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(
       _hostsPrefsKey,
-      jsonEncode(_hosts.map((h) => h.toJson()).toList()),
+      jsonEncode(_realHosts.map((h) => h.toJson()).toList()),
     );
   }
 

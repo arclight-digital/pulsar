@@ -423,6 +423,9 @@ class _HomeScreenState extends State<HomeScreen> {
     }
 
     final c = PulsarColors.of(context);
+    if (state.hosts.isEmpty) {
+      return _buildOnboardingHero(c);
+    }
     final waiting = state.waitingSessions;
     return Center(
       child: Padding(
@@ -468,6 +471,62 @@ class _HomeScreenState extends State<HomeScreen> {
               ],
             ),
           ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildOnboardingHero(PulsarColors c) {
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 360),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SvgPicture.asset(
+                'assets/images/AgentsGlyph.svg',
+                width: 88,
+                height: 60,
+              ),
+              const SizedBox(height: 18),
+              Text(
+                'Pair a Pulsar machine',
+                textAlign: TextAlign.center,
+                style: PulsarFonts.displayStyle(size: 22, color: c.star),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'Run pulsar agent pair on your desktop and scan the QR code, or add an SSH host by hand.',
+                textAlign: TextAlign.center,
+                style: TextStyle(fontSize: 14, color: c.dim, height: 1.45),
+              ),
+              const SizedBox(height: 22),
+              FilledButton.icon(
+                key: const ValueKey('onboarding-pair-button'),
+                onPressed: _openHostEditor,
+                icon: const Icon(Icons.qr_code_scanner, size: 18),
+                label: const Text('Pair a machine'),
+              ),
+              const SizedBox(height: 8),
+              TextButton(
+                key: const ValueKey('onboarding-demo-button'),
+                onPressed: () {
+                  PulsarHaptics.selection();
+                  widget.appState.setDemoMode(true);
+                },
+                child: Text(
+                  'Try demo mode',
+                  style: TextStyle(
+                    fontFamily: PulsarFonts.display,
+                    fontSize: 13,
+                    color: c.dim,
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -705,7 +764,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                   ],
                   child: SizedBox(
-                    width: isWide ? 32 : 40,
+                    width: isWide ? 32 : 34,
                     height: 36,
                     child: Center(
                       child: Icon(
@@ -714,244 +773,105 @@ class _HomeScreenState extends State<HomeScreen> {
                           ThemeMode.light => Icons.light_mode_outlined,
                           ThemeMode.system => Icons.contrast,
                         },
-                        size: isWide ? 19 : 22,
+                        size: isWide ? 19 : 21,
                         color: c.dim,
                       ),
                     ),
                   ),
                 ),
-                if (isWide)
-                  PopupMenuButton<String>(
-                    tooltip: 'Sidebar options',
-                    padding: EdgeInsets.zero,
-                    onSelected: (choice) {
-                      PulsarHaptics.selection();
-                      switch (choice) {
-                        case 'collapse_all':
-                          state.setAllProjectsCollapsed(true, sortedGroups);
-                        case 'expand_all':
-                          state.setAllProjectsCollapsed(false, sortedGroups);
-                        case 'pair':
-                          _openHostEditor();
-                      }
-                    },
-                    itemBuilder: (_) => [
-                      if (sortedGroups.isNotEmpty) ...[
-                        const PopupMenuItem(
-                          value: 'collapse_all',
-                          child: Text('Collapse all projects'),
-                        ),
-                        const PopupMenuItem(
-                          value: 'expand_all',
-                          child: Text('Expand all projects'),
-                        ),
-                        const PopupMenuDivider(),
-                      ],
+                PopupMenuButton<String>(
+                  key: const ValueKey('sidebar-options-menu'),
+                  tooltip: isWide ? 'Sidebar options' : 'Options',
+                  padding: EdgeInsets.zero,
+                  onSelected: (choice) {
+                    PulsarHaptics.selection();
+                    switch (choice) {
+                      case 'collapse_all':
+                        state.setAllProjectsCollapsed(true, sortedGroups);
+                      case 'expand_all':
+                        state.setAllProjectsCollapsed(false, sortedGroups);
+                      case 'pair':
+                        _openHostEditor();
+                      case 'demo_mode':
+                        state.setDemoMode(!state.demoModeEnabled);
+                    }
+                  },
+                  itemBuilder: (_) => [
+                    if (isWide && sortedGroups.isNotEmpty) ...[
                       const PopupMenuItem(
-                        value: 'pair',
-                        child: Text('Pair a Pulsar machine'),
+                        value: 'collapse_all',
+                        child: Text('Collapse all projects'),
                       ),
+                      const PopupMenuItem(
+                        value: 'expand_all',
+                        child: Text('Expand all projects'),
+                      ),
+                      const PopupMenuDivider(),
                     ],
-                    child: SizedBox(
-                      width: 32,
-                      height: 36,
-                      child: Center(
-                        child: Icon(Icons.more_horiz, size: 19, color: c.dim),
+                    const PopupMenuItem(
+                      value: 'pair',
+                      child: Text('Pair a Pulsar machine'),
+                    ),
+                    const PopupMenuDivider(),
+                    CheckedPopupMenuItem(
+                      value: 'demo_mode',
+                      checked: state.demoModeEnabled,
+                      child: const Text('Demo mode'),
+                    ),
+                  ],
+                  child: SizedBox(
+                    width: isWide ? 32 : 34,
+                    height: 36,
+                    child: Center(
+                      child: Icon(
+                        Icons.more_horiz,
+                        size: isWide ? 19 : 21,
+                        color: c.dim,
                       ),
                     ),
                   ),
+                ),
                 IconButton(
                   key: const ValueKey('sidebar-new-session-button'),
                   tooltip: 'New session',
-                  visualDensity: isWide ? VisualDensity.compact : null,
-                  style: isWide
-                      ? const ButtonStyle(
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        )
-                      : null,
-                  constraints: isWide
-                      ? const BoxConstraints(minWidth: 32, minHeight: 36)
-                      : null,
-                  padding: isWide ? EdgeInsets.zero : null,
+                  visualDensity: VisualDensity.compact,
+                  style: const ButtonStyle(
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  constraints: BoxConstraints(
+                    minWidth: isWide ? 32 : 36,
+                    minHeight: 36,
+                  ),
+                  padding: EdgeInsets.zero,
                   onPressed: state.selectedHost == null ? null : _openNewSession,
                   icon: Icon(
                     isWide ? Icons.add : Icons.add_comment_outlined,
-                    size: isWide ? 21 : 22,
-                    color: c.accent,
+                    size: 21,
+                    color: state.selectedHost == null ? c.muted : c.accent,
                   ),
                 ),
               ],
             ),
           ),
 
-          // Machine Strip (with unified All machines chip when >= 2 hosts)
-          _MachineStrip(
-            hosts: state.hosts,
-            selectedId: state.selectedHostId,
-            allHostsMode: state.allHostsMode,
-            stateFor: state.connectionStateFor,
-            onSelectAll: () {
-              PulsarHaptics.selection();
-              state.selectAllHosts();
-            },
-            onSelect: (id) {
-              PulsarHaptics.selection();
-              state.selectHost(id);
-            },
-            onEdit: (host) => _openHostEditor(existing: host),
-            onDelete: (host) => state.deleteHost(host),
-            onAdd: () => _openHostEditor(),
-          ),
-
-          // Search box
-          Padding(
-            padding: const EdgeInsets.fromLTRB(14, 6, 14, 8),
-            child: TextField(
-              controller: _searchController,
-              focusNode: _searchFocus,
-              onChanged: (v) => setState(() => _searchQuery = v),
-              style: TextStyle(fontSize: 14, color: c.star),
-              decoration: InputDecoration(
-                hintText: 'Sessions, projects, agents',
-                prefixIcon: Icon(Icons.search, size: 19, color: c.dim),
-                suffixIcon: _searchQuery.isNotEmpty
-                    ? IconButton(
-                        tooltip: 'Clear search',
-                        icon: Icon(Icons.close, size: 18, color: c.dim),
-                        onPressed: () {
-                          _searchController.clear();
-                          setState(() => _searchQuery = '');
-                        },
-                      )
-                    : null,
-                isDense: true,
-                fillColor: c.card,
-              ),
-            ),
-          ),
-
-          // Main scrollable list
-          Expanded(
-            child: RefreshIndicator(
-              color: c.accent,
-              backgroundColor: c.elevated,
-              onRefresh: () async {
-                PulsarHaptics.tap();
-                await state.refresh();
-              },
-              child: ListView(
-                padding: const EdgeInsets.fromLTRB(14, 4, 14, 28),
-                children: [
-                  // Triage Strip
-                  if (state.waitingSessions.isNotEmpty ||
-                      state.waitingMessages.isNotEmpty) ...[
-                    _TriageStrip(
-                      waitingCount: state.waitingSessions.length,
-                      messageCount: state.waitingMessages.length,
-                      onNextWaiting: () {
-                        state.jumpToNextWaiting();
-                        if (!isWide && state.destination != null) {
-                          _openDestination(state.destination!, isWide: false);
-                        }
-                      },
-                      onOpenInbox: () => _openDestination(
-                        const InboxDestination(),
-                        isWide: isWide,
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                  ],
-
-                  // Error banner (WCAG AA soft fill + high-contrast text, no edge stripe)
-                  if (state.errorMessage != null) ...[
-                    Container(
-                      padding: const EdgeInsets.all(14),
-                      decoration: BoxDecoration(
-                        color: c.redSoft,
-                        borderRadius: BorderRadius.circular(16),
-                        border: Border.all(
-                          color: c.red.withValues(alpha: 0.45),
-                        ),
-                      ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Icon(
-                                Icons.warning_amber_rounded,
-                                size: 19,
-                                color: c.red,
-                              ),
-                              const SizedBox(width: 8),
-                              Expanded(
-                                child: Text(
-                                  state.errorMessage!,
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    color: c.red,
-                                    fontWeight: FontWeight.w500,
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 8),
-                          OutlinedButton.icon(
-                            onPressed: () => state.refresh(),
-                            icon: const Icon(Icons.refresh, size: 16),
-                            label: const Text('Retry connection'),
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                  ],
-
-                  // Global Inbox row
-                  if (state.selectedHost != null || state.allHostsMode) ...[
-                    _GlobalInboxTile(
-                      waitingCount: state.waitingMessages.length,
-                      totalCount: state.messages.length,
-                      selected: isWide && state.destination is InboxDestination,
-                      onTap: () {
-                        PulsarHaptics.selection();
-                        _openDestination(
-                          const InboxDestination(),
-                          isWide: isWide,
-                        );
-                      },
-                    ),
-                    const SizedBox(height: 14),
-                  ],
-
-                  // Empty state
-                  if (filtered.isEmpty &&
-                      !state.isLoading &&
-                      state.errorMessage == null)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(
-                        vertical: 20,
-                        horizontal: 6,
-                      ),
+          if (state.hosts.isEmpty) ...[
+            Expanded(
+              child: isWide
+                  ? Padding(
+                      padding: const EdgeInsets.fromLTRB(18, 20, 18, 24),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            query.isEmpty
-                                ? 'No active sessions'
-                                : 'No sessions match "$query"',
+                            'No machines paired',
                             style: PulsarFonts.displayStyle(
-                              size: 16,
+                              size: 15,
                               color: c.star,
                             ),
                           ),
-                          const SizedBox(height: 4),
+                          const SizedBox(height: 6),
                           Text(
-                            query.isEmpty
-                                ? 'Start a session here or on this machine to follow its terminal and changes.'
-                                : 'Try a different session name, project, or agent.',
+                            'Pair a machine to follow its agent sessions, diffs, and Inbox.',
                             style: TextStyle(
                               fontSize: 13,
                               color: c.dim,
@@ -960,112 +880,293 @@ class _HomeScreenState extends State<HomeScreen> {
                           ),
                         ],
                       ),
-                    ),
+                    )
+                  : _buildOnboardingHero(c),
+            ),
+          ] else ...[
+            // Machine Strip (with unified All machines chip when >= 2 hosts)
+            _MachineStrip(
+              hosts: state.hosts,
+              selectedId: state.selectedHostId,
+              allHostsMode: state.allHostsMode,
+              stateFor: state.connectionStateFor,
+              onSelectAll: () {
+                PulsarHaptics.selection();
+                state.selectAllHosts();
+              },
+              onSelect: (id) {
+                PulsarHaptics.selection();
+                state.selectHost(id);
+              },
+              onEdit: (host) => _openHostEditor(existing: host),
+              onDelete: (host) => state.deleteHost(host),
+              onAdd: () => _openHostEditor(),
+            ),
 
-                  // Collapsible project sections
-                  for (final groupKey in sortedGroups) ...[
-                    _ProjectGroupHeader(
-                      key: ValueKey('project-group-$groupKey'),
-                      title: groupTitles[groupKey]!,
-                      count: grouped[groupKey]!.length,
-                      waitingCount: grouped[groupKey]!
-                          .where((s) => s.state == SessionState.waiting)
-                          .length,
-                      collapsed:
-                          query.isEmpty && state.isProjectCollapsed(groupKey),
-                      isRemoteGroup: multiHost,
-                      onToggle: () {
-                        PulsarHaptics.selection();
-                        state.toggleProjectCollapsed(groupKey);
-                      },
-                    ),
-                    if (query.isNotEmpty || !state.isProjectCollapsed(groupKey))
-                      for (final session in grouped[groupKey]!) ...[
-                        _SessionCard(
-                          session: session,
-                          selected: isWide && _isSessionSelected(session, state),
-                          onTap: () {
-                            PulsarHaptics.selection();
-                            _openDestination(
-                              SessionDestination(
-                                session.name,
-                                hostId: session.hostId,
-                              ),
-                              isWide: isWide,
-                            );
+            // Search box
+            Padding(
+              padding: const EdgeInsets.fromLTRB(14, 6, 14, 8),
+              child: TextField(
+                controller: _searchController,
+                focusNode: _searchFocus,
+                onChanged: (v) => setState(() => _searchQuery = v),
+                style: TextStyle(fontSize: 14, color: c.star),
+                decoration: InputDecoration(
+                  hintText: 'Sessions, projects, agents',
+                  prefixIcon: Icon(Icons.search, size: 19, color: c.dim),
+                  suffixIcon: _searchQuery.isNotEmpty
+                      ? IconButton(
+                          tooltip: 'Clear search',
+                          icon: Icon(Icons.close, size: 18, color: c.dim),
+                          onPressed: () {
+                            _searchController.clear();
+                            setState(() => _searchQuery = '');
                           },
-                          onRename: () => _promptRename(session),
-                          onStop: session.state != SessionState.ended
-                              ? () => state.stopSession(session)
-                              : null,
-                          onArchive: () => state.archiveSession(session),
-                        ),
-                        const SizedBox(height: 8),
-                      ],
-                    const SizedBox(height: 6),
-                  ],
+                        )
+                      : null,
+                  isDense: true,
+                  fillColor: c.card,
+                ),
+              ),
+            ),
 
-                  // Archived disclosure
-                  if (state.archivedSessions.isNotEmpty && query.isEmpty) ...[
-                    InkWell(
-                      borderRadius: BorderRadius.circular(12),
-                      onTap: () =>
-                          setState(() => _showArchived = !_showArchived),
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(minHeight: 44),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 6,
-                            vertical: 8,
+            // Main scrollable list
+            Expanded(
+              child: RefreshIndicator(
+                color: c.accent,
+                backgroundColor: c.elevated,
+                onRefresh: () async {
+                  PulsarHaptics.tap();
+                  await state.refresh();
+                },
+                child: ListView(
+                  padding: const EdgeInsets.fromLTRB(14, 4, 14, 28),
+                  children: [
+                    // Triage Strip
+                    if (state.waitingSessions.isNotEmpty ||
+                        state.waitingMessages.isNotEmpty) ...[
+                      _TriageStrip(
+                        waitingCount: state.waitingSessions.length,
+                        messageCount: state.waitingMessages.length,
+                        onNextWaiting: () {
+                          state.jumpToNextWaiting();
+                          if (!isWide && state.destination != null) {
+                            _openDestination(state.destination!, isWide: false);
+                          }
+                        },
+                        onOpenInbox: () => _openDestination(
+                          const InboxDestination(),
+                          isWide: isWide,
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                    ],
+
+                    // Error banner (WCAG AA soft fill + high-contrast text, no edge stripe)
+                    if (state.errorMessage != null) ...[
+                      Container(
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: c.redSoft,
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(
+                            color: c.red.withValues(alpha: 0.45),
                           ),
-                          child: Row(
-                            children: [
-                              Icon(
-                                _showArchived
-                                    ? Icons.keyboard_arrow_down
-                                    : Icons.keyboard_arrow_right,
-                                size: 20,
-                                color: c.dim,
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Icon(
+                                  Icons.warning_amber_rounded,
+                                  size: 19,
+                                  color: c.red,
+                                ),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    state.errorMessage!,
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      color: c.red,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                            OutlinedButton.icon(
+                              onPressed: () => state.refresh(),
+                              icon: const Icon(Icons.refresh, size: 16),
+                              label: const Text('Retry connection'),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                    ],
+
+                    // Global Inbox row
+                    if (state.selectedHost != null || state.allHostsMode) ...[
+                      _GlobalInboxTile(
+                        waitingCount: state.waitingMessages.length,
+                        totalCount: state.messages.length,
+                        selected: isWide && state.destination is InboxDestination,
+                        onTap: () {
+                          PulsarHaptics.selection();
+                          _openDestination(
+                            const InboxDestination(),
+                            isWide: isWide,
+                          );
+                        },
+                      ),
+                      const SizedBox(height: 14),
+                    ],
+
+                    // Empty state
+                    if (filtered.isEmpty &&
+                        !state.isLoading &&
+                        state.errorMessage == null)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(
+                          vertical: 20,
+                          horizontal: 6,
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              query.isEmpty
+                                  ? 'No active sessions'
+                                  : 'No sessions match "$query"',
+                              style: PulsarFonts.displayStyle(
+                                size: 16,
+                                color: c.star,
                               ),
-                              const SizedBox(width: 6),
-                              Icon(
-                                Icons.archive_outlined,
-                                size: 17,
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              query.isEmpty
+                                  ? 'Start a session here or on this machine to follow its terminal and changes.'
+                                  : 'Try a different session name, project, or agent.',
+                              style: TextStyle(
+                                fontSize: 13,
                                 color: c.dim,
+                                height: 1.4,
                               ),
-                              const SizedBox(width: 8),
-                              Text(
-                                'Archived (${state.archivedSessions.length})',
-                                style: TextStyle(
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.w600,
+                            ),
+                          ],
+                        ),
+                      ),
+
+                    // Collapsible project sections
+                    for (final groupKey in sortedGroups) ...[
+                      _ProjectGroupHeader(
+                        key: ValueKey('project-group-$groupKey'),
+                        title: groupTitles[groupKey]!,
+                        count: grouped[groupKey]!.length,
+                        waitingCount: grouped[groupKey]!
+                            .where((s) => s.state == SessionState.waiting)
+                            .length,
+                        collapsed:
+                            query.isEmpty && state.isProjectCollapsed(groupKey),
+                        isRemoteGroup: multiHost,
+                        onToggle: () {
+                          PulsarHaptics.selection();
+                          state.toggleProjectCollapsed(groupKey);
+                        },
+                      ),
+                      if (query.isNotEmpty || !state.isProjectCollapsed(groupKey))
+                        for (final session in grouped[groupKey]!) ...[
+                          _SessionCard(
+                            session: session,
+                            selected: isWide && _isSessionSelected(session, state),
+                            onTap: () {
+                              PulsarHaptics.selection();
+                              _openDestination(
+                                SessionDestination(
+                                  session.name,
+                                  hostId: session.hostId,
+                                ),
+                                isWide: isWide,
+                              );
+                            },
+                            onRename: () => _promptRename(session),
+                            onStop: session.state != SessionState.ended
+                                ? () => state.stopSession(session)
+                                : null,
+                            onArchive: () => state.archiveSession(session),
+                          ),
+                          const SizedBox(height: 8),
+                        ],
+                      const SizedBox(height: 6),
+                    ],
+
+                    // Archived disclosure
+                    if (state.archivedSessions.isNotEmpty && query.isEmpty) ...[
+                      InkWell(
+                        borderRadius: BorderRadius.circular(12),
+                        onTap: () =>
+                            setState(() => _showArchived = !_showArchived),
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(minHeight: 44),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 6,
+                              vertical: 8,
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(
+                                  _showArchived
+                                      ? Icons.keyboard_arrow_down
+                                      : Icons.keyboard_arrow_right,
+                                  size: 20,
                                   color: c.dim,
                                 ),
-                              ),
-                            ],
+                                const SizedBox(width: 6),
+                                Icon(
+                                  Icons.archive_outlined,
+                                  size: 17,
+                                  color: c.dim,
+                                ),
+                                const SizedBox(width: 8),
+                                Text(
+                                  'Archived (${state.archivedSessions.length})',
+                                  style: TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w600,
+                                    color: c.dim,
+                                  ),
+                                ),
+                              ],
+                            ),
                           ),
                         ),
                       ),
-                    ),
-                    if (_showArchived)
-                      for (final s in state.archivedSessions) ...[
-                        _SessionCard(
-                          session: s,
-                          selected: isWide && _isSessionSelected(s, state),
-                          onTap: () => _openDestination(
-                            SessionDestination(s.name, hostId: s.hostId),
-                            isWide: isWide,
+                      if (_showArchived)
+                        for (final s in state.archivedSessions) ...[
+                          _SessionCard(
+                            session: s,
+                            selected: isWide && _isSessionSelected(s, state),
+                            onTap: () => _openDestination(
+                              SessionDestination(s.name, hostId: s.hostId),
+                              isWide: isWide,
+                            ),
+                            onRename: () => _promptRename(s),
+                            onUnarchive: () => state.unarchiveSession(s),
                           ),
-                          onRename: () => _promptRename(s),
-                          onUnarchive: () => state.unarchiveSession(s),
-                        ),
-                        const SizedBox(height: 8),
-                      ],
+                          const SizedBox(height: 8),
+                        ],
+                    ],
                   ],
-                ],
+                ),
               ),
             ),
-          ),
+          ],
         ],
       ),
     );
@@ -1408,7 +1509,7 @@ class _MachineStrip extends StatelessWidget {
         child: InkWell(
           borderRadius: BorderRadius.circular(999),
           onTap: () => onSelect(host.id),
-          onLongPress: host.isDemo ? null : () => _showHostMenu(context, host),
+          onLongPress: () => _showHostMenu(context, host),
           child: Container(
             constraints: const BoxConstraints(minHeight: 46),
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
@@ -1503,23 +1604,36 @@ class _MachineStrip extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            ListTile(
-              leading: const Icon(Icons.edit_outlined),
-              title: Text('Edit ${host.label}'),
-              onTap: () {
-                Navigator.pop(ctx);
-                onEdit(host);
-              },
-            ),
-            ListTile(
-              leading: Icon(Icons.delete_outline, color: c.red),
-              title:
-                  Text('Remove ${host.label}', style: TextStyle(color: c.red)),
-              onTap: () {
-                Navigator.pop(ctx);
-                onDelete(host);
-              },
-            ),
+            if (host.isDemo)
+              ListTile(
+                leading: const Icon(Icons.visibility_off_outlined),
+                title: const Text('Turn off demo mode'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  onDelete(host);
+                },
+              )
+            else ...[
+              ListTile(
+                leading: const Icon(Icons.edit_outlined),
+                title: Text('Edit ${host.label}'),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  onEdit(host);
+                },
+              ),
+              ListTile(
+                leading: Icon(Icons.delete_outline, color: c.red),
+                title: Text(
+                  'Remove ${host.label}',
+                  style: TextStyle(color: c.red),
+                ),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  onDelete(host);
+                },
+              ),
+            ],
           ],
         ),
       ),
