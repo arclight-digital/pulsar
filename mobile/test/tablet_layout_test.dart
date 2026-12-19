@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
@@ -11,6 +12,7 @@ import 'package:pulsar_agents/views/home_screen.dart';
 import 'package:pulsar_agents/views/session_detail_screen.dart';
 import 'package:pulsar_agents/views/terminal_view.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:xterm/xterm.dart';
 
 Future<void> _setSurfaceSize(WidgetTester tester, Size size) async {
   tester.view.physicalSize = size;
@@ -777,6 +779,28 @@ void main() {
     expect(find.byIcon(Icons.chat_bubble_outline), findsNothing);
     expect(find.byKey(const ValueKey('terminal-return-key')), findsOneWidget);
 
+    // Regression: TerminalView must fill the full phone width (StackFit.expand +
+    // CrossAxisAlignment.stretch), never collapse to a 1-column centered strip.
+    final termFinder = find.byType(TerminalView);
+    expect(termFinder, findsOneWidget);
+    final termSize = tester.getSize(termFinder);
+    expect(termSize.width, 430.0);
+    expect(termSize.height, greaterThan(300.0));
+
+    // Touch drag triggers remote scrollback and mounts the Positioned Bottom
+    // button cleanly inside Stack without a ParentDataWidget exception.
+    final center = tester.getCenter(termFinder);
+    final gesture = await tester.startGesture(center);
+    await gesture.moveBy(const Offset(0, 80));
+    await gesture.up();
+    await tester.pumpAndSettle();
+
+    final bottomButton = find.byKey(const ValueKey('terminal-jump-bottom'));
+    expect(bottomButton, findsOneWidget);
+    await tester.tap(bottomButton);
+    await tester.pumpAndSettle();
+    expect(bottomButton, findsNothing);
+
     // Keyboard button toggles open -> closed cleanly.
     final toggle = find.byKey(const ValueKey('terminal-keyboard-toggle'));
     expect(toggle, findsOneWidget);
@@ -792,11 +816,45 @@ void main() {
 
     state.dispose();
   });
+
+  test('TerminalControllerBridge resizes stream if viewport laid out during connect',
+      () async {
+    final sent = <String>[];
+    final attached = <(int, int)>[];
+    final resizes = <(int, int)>[];
+    final connectGate = Completer<void>();
+    final transport = _RecordingTerminalTransport(
+      sent,
+      attached: attached,
+      resizes: resizes,
+      connectGate: connectGate.future,
+    );
+    final bridge = TerminalControllerBridge();
+
+    final connecting = bridge.connect(transport, 'rpi-port');
+    await Future<void>.delayed(Duration.zero);
+    // Layout resizes the terminal while SSH handshake is still in flight.
+    bridge.terminal.resize(46, 38);
+    connectGate.complete();
+    await connecting;
+
+    expect(attached, [(80, 24)]);
+    expect(resizes, [(46, 38)]);
+    bridge.dispose();
+  });
 }
 
 class _RecordingTerminalTransport extends DemoPulsarClient {
   final List<String> sent;
-  _RecordingTerminalTransport(this.sent);
+  final List<(int, int)>? attached;
+  final List<(int, int)>? resizes;
+  final Future<void>? connectGate;
+  _RecordingTerminalTransport(
+    this.sent, {
+    this.attached,
+    this.resizes,
+    this.connectGate,
+  });
 
   @override
   Future<TerminalStreamHandle> attachTerminal({
@@ -807,9 +865,13 @@ class _RecordingTerminalTransport extends DemoPulsarClient {
     required void Function(Uint8List data) onOutput,
     required void Function() onClose,
   }) async {
+    attached?.add((cols, rows));
+    if (connectGate != null) {
+      await connectGate;
+    }
     return TerminalStreamHandle(
       send: (bytes) => sent.add(utf8.decode(bytes)),
-      resize: (_, __) {},
+      resize: (c, r) => resizes?.add((c, r)),
       close: () async {},
     );
   }

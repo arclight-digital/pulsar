@@ -298,8 +298,8 @@ class SSHPulsarClient implements PulsarTransport {
     final shell = await ssh.shell(
       pty: SSHPtyConfig(
         type: 'xterm-256color',
-        width: cols.clamp(40, 400),
-        height: rows.clamp(12, 200),
+        width: cols.clamp(20, 400),
+        height: rows.clamp(6, 200),
       ),
     );
 
@@ -352,7 +352,7 @@ class SSHPulsarClient implements PulsarTransport {
     final shell = await ssh.shell(
       pty: SSHPtyConfig(
         type: 'xterm-256color',
-        width: cols.clamp(40, 400),
+        width: cols.clamp(20, 400),
         height: rows.clamp(6, 200),
       ),
     );

@@ -80,6 +80,7 @@ class _ShellSplitPanelState extends State<ShellSplitPanel> {
         child: ColoredBox(
           color: PulsarColors.terminalBackground,
           child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               // Draggable vertical resize handle
               MouseRegion(

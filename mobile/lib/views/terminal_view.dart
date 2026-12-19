@@ -79,10 +79,12 @@ class TerminalControllerBridge extends ChangeNotifier {
     _setStatus(TerminalConnectionStatus.connecting);
     try {
       await disconnect(resetStatus: false);
+      final initialCols = _cols.clamp(20, 400);
+      final initialRows = _rows.clamp(6, 200);
       final stream = await transport.attachTerminal(
         session: sessionName,
-        cols: _cols.clamp(40, 400),
-        rows: _rows.clamp(12, 200),
+        cols: initialCols,
+        rows: initialRows,
         viewTag: viewTag,
         onOutput: (bytes) {
           if (_disposed) return;
@@ -98,6 +100,11 @@ class TerminalControllerBridge extends ChangeNotifier {
         return;
       }
       _handle = stream;
+      final curCols = _cols.clamp(20, 400);
+      final curRows = _rows.clamp(6, 200);
+      if (curCols != initialCols || curRows != initialRows) {
+        stream.resize(curCols, curRows);
+      }
       _scrolledBack = false;
       _setStatus(TerminalConnectionStatus.connected);
     } catch (e) {
@@ -119,10 +126,12 @@ class TerminalControllerBridge extends ChangeNotifier {
     _setStatus(TerminalConnectionStatus.connecting);
     try {
       await disconnect(resetStatus: false);
+      final initialCols = _cols.clamp(20, 400);
+      final initialRows = _rows.clamp(6, 200);
       final stream = await transport.openShell(
         directory: directory,
-        cols: _cols.clamp(40, 400),
-        rows: _rows.clamp(6, 200),
+        cols: initialCols,
+        rows: initialRows,
         onOutput: (bytes) {
           if (_disposed) return;
           terminal.write(utf8.decode(bytes, allowMalformed: true));
@@ -137,6 +146,11 @@ class TerminalControllerBridge extends ChangeNotifier {
         return;
       }
       _handle = stream;
+      final curCols = _cols.clamp(20, 400);
+      final curRows = _rows.clamp(6, 200);
+      if (curCols != initialCols || curRows != initialRows) {
+        stream.resize(curCols, curRows);
+      }
       _scrolledBack = false;
       _setStatus(TerminalConnectionStatus.connected);
     } catch (e) {
@@ -590,53 +604,53 @@ class _PulsarTerminalPaneState extends State<PulsarTerminalPane>
     return ColoredBox(
       color: PulsarColors.terminalBackground,
       child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Expanded(
             child: Stack(
+              fit: StackFit.expand,
               children: [
-                Positioned.fill(
-                  child: Listener(
-                    behavior: HitTestBehavior.translucent,
-                    onPointerDown: _handlePointerDown,
-                    onPointerMove: _handlePointerMove,
-                    onPointerUp: _handlePointerUpOrCancel,
-                    onPointerCancel: _handlePointerUpOrCancel,
-                    onPointerSignal: _handlePointerSignal,
-                    child: ListenableBuilder(
-                      listenable: widget.appState,
-                      builder: (context, _) {
-                        return TerminalView(
-                          _bridge.terminal,
-                          key: _terminalViewKey,
-                          controller: _terminalController,
-                          scrollController: _scrollController,
-                          focusNode: _bridge.focusNode,
-                          theme: PulsarColors.terminalTheme,
-                          textStyle: TerminalStyle(
-                            fontFamily: PulsarFonts.mono,
-                            fontSize: widget.appState.terminalFontSize,
-                          ),
-                          autofocus: false,
-                          deleteDetection: true,
-                          keyboardType: TextInputType.multiline,
-                          simulateScroll: false,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 6,
-                          ),
-                        );
-                      },
-                    ),
+                Listener(
+                  behavior: HitTestBehavior.translucent,
+                  onPointerDown: _handlePointerDown,
+                  onPointerMove: _handlePointerMove,
+                  onPointerUp: _handlePointerUpOrCancel,
+                  onPointerCancel: _handlePointerUpOrCancel,
+                  onPointerSignal: _handlePointerSignal,
+                  child: ListenableBuilder(
+                    listenable: widget.appState,
+                    builder: (context, _) {
+                      return TerminalView(
+                        _bridge.terminal,
+                        key: _terminalViewKey,
+                        controller: _terminalController,
+                        scrollController: _scrollController,
+                        focusNode: _bridge.focusNode,
+                        theme: PulsarColors.terminalTheme,
+                        textStyle: TerminalStyle(
+                          fontFamily: PulsarFonts.mono,
+                          fontSize: widget.appState.terminalFontSize,
+                        ),
+                        autofocus: false,
+                        deleteDetection: true,
+                        keyboardType: TextInputType.multiline,
+                        simulateScroll: false,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 6,
+                        ),
+                      );
+                    },
                   ),
                 ),
-                ListenableBuilder(
-                  listenable: _bridge,
-                  builder: (context, _) {
-                    if (!_bridge.scrolledBack) return const SizedBox.shrink();
-                    return Positioned(
-                      right: 12,
-                      bottom: 12,
-                      child: Material(
+                Positioned(
+                  right: 12,
+                  bottom: 12,
+                  child: ListenableBuilder(
+                    listenable: _bridge,
+                    builder: (context, _) {
+                      if (!_bridge.scrolledBack) return const SizedBox.shrink();
+                      return Material(
                         color: Colors.transparent,
                         child: InkWell(
                           key: const ValueKey('terminal-jump-bottom'),
@@ -678,9 +692,9 @@ class _PulsarTerminalPaneState extends State<PulsarTerminalPane>
                             ),
                           ),
                         ),
-                      ),
-                    );
-                  },
+                      );
+                    },
+                  ),
                 ),
               ],
             ),
