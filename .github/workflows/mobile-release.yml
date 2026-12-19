@@ -92,6 +92,7 @@ jobs:
           chmod 600 "$RUNNER_TEMP/upload-keystore.jks"
 
       - name: Build signed Android App Bundle and APK
+        id: build_android
         env:
           ANDROID_REQUIRE_RELEASE_SIGNING: "1"
           ANDROID_KEYSTORE_PATH: ${{ runner.temp }}/upload-keystore.jks
@@ -101,12 +102,25 @@ jobs:
           BUILD_NUMBER: ${{ inputs.build_number }}
         run: |
           flutter pub get
+          PUBSPEC_VERSION="$(awk '/^version:[[:space:]]*/ { print $2; exit }' pubspec.yaml)"
+          VERSION_NAME="${PUBSPEC_VERSION%%+*}"
+          EFFECTIVE_BUILD="${BUILD_NUMBER:-${PUBSPEC_VERSION#*+}}"
+          if [ -z "$VERSION_NAME" ] || [ -z "$EFFECTIVE_BUILD" ]; then
+            echo "::error::Could not resolve version from pubspec.yaml ($PUBSPEC_VERSION)."
+            exit 1
+          fi
+          echo "Building Android release ${VERSION_NAME}+${EFFECTIVE_BUILD} (versionCode=${EFFECTIVE_BUILD})"
           EXTRA_ARGS=()
           if [ -n "$BUILD_NUMBER" ]; then
             EXTRA_ARGS+=(--build-number "$BUILD_NUMBER")
           fi
           flutter build appbundle --release "${EXTRA_ARGS[@]}"
           flutter build apk --release "${EXTRA_ARGS[@]}"
+          ARTIFACT_TAG="${VERSION_NAME}-b${EFFECTIVE_BUILD}"
+          mkdir -p build/release
+          cp build/app/outputs/bundle/release/app-release.aab "build/release/pulsar-agents-${ARTIFACT_TAG}.aab"
+          cp build/app/outputs/flutter-apk/app-release.apk "build/release/pulsar-agents-${ARTIFACT_TAG}.apk"
+          echo "artifact_tag=${ARTIFACT_TAG}" >> "$GITHUB_OUTPUT"
 
       - name: Clean up temporary keystore
         if: always()
@@ -115,11 +129,11 @@ jobs:
       - name: Upload Android release artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: pulsar-agents-android
+          name: pulsar-agents-android-${{ steps.build_android.outputs.artifact_tag }}
           retention-days: 14
           path: |
-            mobile/build/app/outputs/bundle/release/app-release.aab
-            mobile/build/app/outputs/flutter-apk/app-release.apk
+            mobile/build/release/*.aab
+            mobile/build/release/*.apk
 
   ios:
     name: iOS Archive & TestFlight
