@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:xterm/xterm.dart';
 import '../models/pulsar_models.dart';
@@ -15,21 +16,31 @@ enum TerminalConnectionStatus { connecting, connected, disconnected }
 enum TerminalArrow { up, down, left, right }
 
 /// Bridges `package:xterm` with `PulsarTransport.attachTerminal`, managing
-/// sticky Ctrl/Alt modifiers, bracketed paste, resizing, and keyboard focus.
+/// sticky Ctrl/Alt modifiers, bracketed paste, remote tmux/SGR scrolling,
+/// resizing, and keyboard focus.
 class TerminalControllerBridge extends ChangeNotifier {
+  static const String wheelKeyUp = '\x1B[9001~';
+  static const String wheelKeyDown = '\x1B[9002~';
+  static const String wheelKeyCancel = '\x1B[9003~';
+
   final Terminal terminal;
   final FocusNode focusNode = FocusNode();
 
   TerminalConnectionStatus _status = TerminalConnectionStatus.connecting;
   bool _ctrlArmed = false;
   bool _altArmed = false;
+  bool _scrolledBack = false;
   bool _connecting = false;
   bool _disposed = false;
   TerminalStreamHandle? _handle;
   int _cols = 80;
   int _rows = 24;
 
+  VoidCallback? _onRequestKeyboard;
+  VoidCallback? _onCloseKeyboard;
+
   TerminalControllerBridge() : terminal = Terminal(maxLines: 5000) {
+    focusNode.addListener(_onFocusChanged);
     terminal.onOutput = _handleTerminalOutput;
     terminal.onResize = (w, h, _, __) {
       _cols = w;
@@ -41,6 +52,22 @@ class TerminalControllerBridge extends ChangeNotifier {
   TerminalConnectionStatus get status => _status;
   bool get ctrlArmed => _ctrlArmed;
   bool get altArmed => _altArmed;
+  bool get hasFocus => focusNode.hasFocus;
+  bool get scrolledBack => _scrolledBack;
+  int get cols => _cols;
+  int get rows => _rows;
+
+  void attachKeyboardHandlers({
+    VoidCallback? onRequestKeyboard,
+    VoidCallback? onCloseKeyboard,
+  }) {
+    _onRequestKeyboard = onRequestKeyboard;
+    _onCloseKeyboard = onCloseKeyboard;
+  }
+
+  void _onFocusChanged() {
+    if (!_disposed) notifyListeners();
+  }
 
   Future<void> connect(
     PulsarTransport transport,
@@ -71,6 +98,7 @@ class TerminalControllerBridge extends ChangeNotifier {
         return;
       }
       _handle = stream;
+      _scrolledBack = false;
       _setStatus(TerminalConnectionStatus.connected);
     } catch (e) {
       if (!_disposed) {
@@ -109,6 +137,7 @@ class TerminalControllerBridge extends ChangeNotifier {
         return;
       }
       _handle = stream;
+      _scrolledBack = false;
       _setStatus(TerminalConnectionStatus.connected);
     } catch (e) {
       if (!_disposed) {
@@ -123,6 +152,7 @@ class TerminalControllerBridge extends ChangeNotifier {
   Future<void> disconnect({bool resetStatus = true}) async {
     final h = _handle;
     _handle = null;
+    _scrolledBack = false;
     if (h != null) {
       await h.close();
     }
@@ -158,7 +188,47 @@ class TerminalControllerBridge extends ChangeNotifier {
     _handle?.send(Uint8List.fromList(utf8.encode(s)));
   }
 
+  /// Mirrors desktop Pulsar Agents `logic::remote_wheel`: sends both an SGR
+  /// wheel report (for fullscreen mouse-tracking agents like Claude Code / agy)
+  /// and Pulsar's tmux `pulsar-app` wheel key (for copy-mode scrollback).
+  void sendRemoteScroll({required bool up, int lines = 1}) {
+    if (lines <= 0 || _handle == null) return;
+    final col = (_cols ~/ 2).clamp(1, 999);
+    final row = (_rows ~/ 2).clamp(1, 999);
+    final button = up ? 64 : 65;
+    final wheelKey = up ? wheelKeyUp : wheelKeyDown;
+    final one = '\x1B[<$button;$col;${row}M$wheelKey';
+    final buf = StringBuffer();
+    for (var i = 0; i < lines; i++) {
+      buf.write(one);
+    }
+    sendString(buf.toString());
+    if (up && !_scrolledBack) {
+      _scrolledBack = true;
+      notifyListeners();
+    }
+  }
+
+  /// Exits tmux copy-mode scrollback and returns to the live prompt.
+  void exitScrollback() {
+    if (_handle != null) {
+      sendString(wheelKeyCancel);
+    }
+    if (_scrolledBack) {
+      _scrolledBack = false;
+      notifyListeners();
+    }
+  }
+
+  void _leaveScrollbackBeforeInput() {
+    if (!_scrolledBack) return;
+    _scrolledBack = false;
+    sendString(wheelKeyCancel);
+    notifyListeners();
+  }
+
   void sendKeyWithModifiers(List<int> bytes) {
+    _leaveScrollbackBeforeInput();
     if (_altArmed) {
       _altArmed = false;
       notifyListeners();
@@ -170,6 +240,7 @@ class TerminalControllerBridge extends ChangeNotifier {
   }
 
   void sendArrow(TerminalArrow arrow) {
+    _leaveScrollbackBeforeInput();
     // When Option is armed, Left/Right perform word-jump (ESC b / ESC f).
     if (_altArmed) {
       _altArmed = false;
@@ -204,26 +275,45 @@ class TerminalControllerBridge extends ChangeNotifier {
 
   /// Sends text via bracketed paste when multi-line so agents receive it as one block.
   void sendPaste(String text) {
+    _leaveScrollbackBeforeInput();
     clearModifiers();
     final payload = text.contains('\n') ? '\x1B[200~$text\x1B[201~' : text;
     sendString(payload);
   }
 
-  void sendPrompt(String text, {required bool submit}) {
-    clearModifiers();
-    final body = text.contains('\n') ? '\x1B[200~$text\x1B[201~' : text;
-    sendString(submit ? '$body\r' : body);
+  void showKeyboard() {
+    if (_onRequestKeyboard != null) {
+      _onRequestKeyboard!();
+    } else {
+      focusNode.requestFocus();
+    }
+    SystemChannels.textInput.invokeMethod<void>('TextInput.show');
   }
 
-  void showKeyboard() => focusNode.requestFocus();
-
   void hideKeyboard() {
+    _onCloseKeyboard?.call();
     focusNode.unfocus();
     FocusManager.instance.primaryFocus?.unfocus();
+    SystemChannels.textInput.invokeMethod<void>('TextInput.hide');
   }
 
   void _handleTerminalOutput(String data) {
-    final raw = utf8.encode(data);
+    _leaveScrollbackBeforeInput();
+
+    // iOS/Android soft keyboards in multiline mode emit LF ('\n') on Return.
+    // Raw-mode coding-agent TUIs expect CR ('\r') to submit and ESC+CR for a
+    // literal newline, while bracketed pastes preserve their internal '\n's.
+    if (_altArmed && (data == '\n' || data == '\r' || data == '\r\n')) {
+      _altArmed = false;
+      notifyListeners();
+      sendBytes([0x1B, 0x0D]);
+      return;
+    }
+    final normalized = data.startsWith('\x1B[200~')
+        ? data
+        : data.replaceAll('\r\n', '\r').replaceAll('\n', '\r');
+
+    final raw = utf8.encode(normalized);
     if (_ctrlArmed && raw.length == 1) {
       final b = raw[0];
       _ctrlArmed = false;
@@ -252,8 +342,11 @@ class TerminalControllerBridge extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _onRequestKeyboard = null;
+    _onCloseKeyboard = null;
     _handle?.close();
     _handle = null;
+    focusNode.removeListener(_onFocusChanged);
     focusNode.dispose();
     super.dispose();
   }
@@ -304,10 +397,30 @@ class PulsarTerminalPane extends StatefulWidget {
 
 class _PulsarTerminalPaneState extends State<PulsarTerminalPane>
     with WidgetsBindingObserver {
+  final _terminalViewKey = GlobalKey<TerminalViewState>();
+  final _terminalController = TerminalController();
+  final _scrollController = ScrollController();
+
   late TerminalControllerBridge _bridge;
   bool _ownsBridge = false;
 
+  // Touch swipe-to-scroll tracking for tmux-backed remote views
+  int? _scrollPointerId;
+  int _activePointers = 0;
+  Offset? _pointerDownPos;
+  DateTime? _pointerDownTime;
+  bool _scrollGestureActive = false;
+  bool _pointerIsLongPress = false;
+  double _scrollAccumPx = 0.0;
+
   String get _sessionName => widget.session.name;
+
+  bool get _hasLocalScrollback =>
+      _scrollController.hasClients &&
+      _scrollController.position.maxScrollExtent > 0.5;
+
+  double get _lineStepPx =>
+      (widget.appState.terminalFontSize * 1.35).clamp(14.0, 26.0);
 
   @override
   void initState() {
@@ -333,12 +446,17 @@ class _PulsarTerminalPaneState extends State<PulsarTerminalPane>
       _bridge.addListener(_onBridgeChange);
       _bridge.connect(widget.transport, _sessionName, viewTag: widget.viewTag);
     }
+    _bridge.attachKeyboardHandlers(
+      onRequestKeyboard: () => _terminalViewKey.currentState?.requestKeyboard(),
+      onCloseKeyboard: () => _terminalViewKey.currentState?.closeKeyboard(),
+    );
   }
 
   @override
   void didUpdateWidget(covariant PulsarTerminalPane oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.externalBridge != widget.externalBridge) {
+      _bridge.attachKeyboardHandlers();
       _bridge.removeListener(_onBridgeChange);
       if (_ownsBridge) _bridge.dispose();
       _attachBridge(widget.externalBridge);
@@ -377,43 +495,194 @@ class _PulsarTerminalPaneState extends State<PulsarTerminalPane>
     }
   }
 
+  void _handlePointerDown(PointerDownEvent event) {
+    _activePointers += 1;
+    if (_activePointers == 1 && event.kind == PointerDeviceKind.touch) {
+      _scrollPointerId = event.pointer;
+      _pointerDownPos = event.position;
+      _pointerDownTime = DateTime.now();
+      _scrollGestureActive = false;
+      _pointerIsLongPress = false;
+      _scrollAccumPx = 0.0;
+    } else {
+      _resetScrollTracking();
+    }
+  }
+
+  void _handlePointerMove(PointerMoveEvent event) {
+    if (event.pointer != _scrollPointerId ||
+        _activePointers != 1 ||
+        _pointerIsLongPress ||
+        _hasLocalScrollback ||
+        _terminalController.selection != null) {
+      return;
+    }
+
+    if (!_scrollGestureActive) {
+      final start = _pointerDownPos;
+      final downAt = _pointerDownTime;
+      if (start == null || downAt == null) return;
+      final total = event.position - start;
+      if (DateTime.now().difference(downAt).inMilliseconds > 350 &&
+          total.distance < 10) {
+        _pointerIsLongPress = true;
+        return;
+      }
+      if (total.dy.abs() < 10 || total.dy.abs() <= total.dx.abs() * 1.15) {
+        return;
+      }
+      _scrollGestureActive = true;
+      _scrollAccumPx = 0.0;
+    }
+
+    _scrollAccumPx += event.delta.dy;
+    final step = _lineStepPx;
+    if (_scrollAccumPx.abs() >= step) {
+      final lines = (_scrollAccumPx.abs() / step).floor();
+      // Natural touch scrolling: dragging finger down pulls older history up.
+      final up = _scrollAccumPx > 0;
+      _scrollAccumPx -= (up ? lines : -lines) * step;
+      _bridge.sendRemoteScroll(up: up, lines: lines);
+    }
+  }
+
+  void _handlePointerUpOrCancel(PointerEvent event) {
+    _activePointers = (_activePointers - 1).clamp(0, 16);
+    if (event.pointer == _scrollPointerId) {
+      _resetScrollTracking();
+    }
+  }
+
+  void _handlePointerSignal(PointerSignalEvent event) {
+    if (event is! PointerScrollEvent || _hasLocalScrollback) return;
+    final dy = event.scrollDelta.dy;
+    if (dy == 0) return;
+    final lines = (dy.abs() / _lineStepPx).round().clamp(1, 8);
+    _bridge.sendRemoteScroll(up: dy < 0, lines: lines);
+  }
+
+  void _resetScrollTracking() {
+    _scrollPointerId = null;
+    _pointerDownPos = null;
+    _pointerDownTime = null;
+    _scrollGestureActive = false;
+    _pointerIsLongPress = false;
+    _scrollAccumPx = 0.0;
+  }
+
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     widget.appState.removeListener(_deliverPendingPaste);
+    _bridge.attachKeyboardHandlers();
     _bridge.removeListener(_onBridgeChange);
     if (_ownsBridge) {
       _bridge.dispose();
     }
+    _terminalController.dispose();
+    _scrollController.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    const c = PulsarColors.dark;
     return ColoredBox(
       color: PulsarColors.terminalBackground,
       child: Column(
         children: [
           Expanded(
-            child: ListenableBuilder(
-              listenable: widget.appState,
-              builder: (context, _) {
-                return TerminalView(
-                  _bridge.terminal,
-                  focusNode: _bridge.focusNode,
-                  theme: PulsarColors.terminalTheme,
-                  textStyle: TerminalStyle(
-                    fontFamily: PulsarFonts.mono,
-                    fontSize: widget.appState.terminalFontSize,
+            child: Stack(
+              children: [
+                Positioned.fill(
+                  child: Listener(
+                    behavior: HitTestBehavior.translucent,
+                    onPointerDown: _handlePointerDown,
+                    onPointerMove: _handlePointerMove,
+                    onPointerUp: _handlePointerUpOrCancel,
+                    onPointerCancel: _handlePointerUpOrCancel,
+                    onPointerSignal: _handlePointerSignal,
+                    child: ListenableBuilder(
+                      listenable: widget.appState,
+                      builder: (context, _) {
+                        return TerminalView(
+                          _bridge.terminal,
+                          key: _terminalViewKey,
+                          controller: _terminalController,
+                          scrollController: _scrollController,
+                          focusNode: _bridge.focusNode,
+                          theme: PulsarColors.terminalTheme,
+                          textStyle: TerminalStyle(
+                            fontFamily: PulsarFonts.mono,
+                            fontSize: widget.appState.terminalFontSize,
+                          ),
+                          autofocus: false,
+                          deleteDetection: true,
+                          keyboardType: TextInputType.multiline,
+                          simulateScroll: false,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 6,
+                          ),
+                        );
+                      },
+                    ),
                   ),
-                  autofocus: false,
-                  deleteDetection: true,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 8,
-                    vertical: 6,
-                  ),
-                );
-              },
+                ),
+                ListenableBuilder(
+                  listenable: _bridge,
+                  builder: (context, _) {
+                    if (!_bridge.scrolledBack) return const SizedBox.shrink();
+                    return Positioned(
+                      right: 12,
+                      bottom: 12,
+                      child: Material(
+                        color: Colors.transparent,
+                        child: InkWell(
+                          key: const ValueKey('terminal-jump-bottom'),
+                          borderRadius: BorderRadius.circular(999),
+                          onTap: () {
+                            PulsarHaptics.selection();
+                            _bridge.exitScrollback();
+                          },
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 7,
+                            ),
+                            decoration: BoxDecoration(
+                              color: c.elevated.withValues(alpha: 0.94),
+                              borderRadius: BorderRadius.circular(999),
+                              border: Border.all(
+                                color: c.accent.withValues(alpha: 0.7),
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.arrow_downward_rounded,
+                                  size: 15,
+                                  color: c.accent,
+                                ),
+                                const SizedBox(width: 5),
+                                Text(
+                                  'Bottom',
+                                  style: PulsarFonts.displayStyle(
+                                    size: 12,
+                                    weight: FontWeight.w600,
+                                    color: c.star,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ],
             ),
           ),
           ListenableBuilder(
@@ -444,7 +713,6 @@ class _PulsarTerminalPaneState extends State<PulsarTerminalPane>
             ),
           ),
           TerminalAccessoryBar(
-            sessionName: widget.session.displayTitle,
             bridge: _bridge,
             appState: widget.appState,
             tabletMode: widget.tabletMode,

@@ -8,6 +8,8 @@ import 'package:pulsar_agents/state/app_state.dart';
 import 'package:pulsar_agents/state/terminal_pool.dart';
 import 'package:pulsar_agents/theme/pulsar_theme.dart';
 import 'package:pulsar_agents/views/home_screen.dart';
+import 'package:pulsar_agents/views/session_detail_screen.dart';
+import 'package:pulsar_agents/views/terminal_view.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 Future<void> _setSurfaceSize(WidgetTester tester, Size size) async {
@@ -708,4 +710,107 @@ void main() {
 
     state.dispose();
   });
+
+  test('TerminalControllerBridge normalizes mobile LF to CR and sends remote scroll + cancel',
+      () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    final sent = <String>[];
+    final bridge = TerminalControllerBridge();
+    final transport = _RecordingTerminalTransport(sent);
+    await bridge.connect(transport, 'demo');
+
+    // Soft-keyboard LF submits as CR; autocorrect word+LF submits as word+CR.
+    bridge.terminal.onOutput?.call('\n');
+    bridge.terminal.onOutput?.call('yes\n');
+    // Option+Return sends ESC+CR (newline without submitting).
+    bridge.toggleAlt();
+    bridge.terminal.onOutput?.call('\n');
+    // Bracketed paste preserves embedded newlines untouched.
+    bridge.terminal.onOutput?.call('\x1B[200~line1\nline2\x1B[201~');
+
+    expect(sent, [
+      '\r',
+      'yes\r',
+      '\x1B\r',
+      '\x1B[200~line1\nline2\x1B[201~',
+    ]);
+
+    sent.clear();
+    // Remote scroll sends SGR wheel + Pulsar tmux wheel key and tracks state.
+    bridge.sendRemoteScroll(up: true, lines: 2);
+    expect(bridge.scrolledBack, isTrue);
+    expect(
+      sent.single,
+      '\x1B[<64;40;12M\x1B[9001~\x1B[<64;40;12M\x1B[9001~',
+    );
+
+    // Typing while scrolled back cancels tmux copy-mode before the keystroke.
+    sent.clear();
+    bridge.terminal.onOutput?.call('a');
+    expect(bridge.scrolledBack, isFalse);
+    expect(sent, ['\x1B[9003~', 'a']);
+
+    bridge.dispose();
+  });
+
+  testWidgets('Terminal accessory bar has no prompt composer, exposes Return, and toggles keyboard',
+      (tester) async {
+    await _setSurfaceSize(tester, const Size(430, 932));
+
+    final state = AppState();
+    state.selectHost(HostConfig.demo.id);
+    await state.refresh();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: PulsarTheme.build(Brightness.dark),
+        home: SessionDetailScreen(
+          appState: state,
+          host: HostConfig.demo,
+          sessionName: 'rpi-port',
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Separate prompt composer button is removed; Return key is present.
+    expect(find.byIcon(Icons.chat_bubble_outline), findsNothing);
+    expect(find.byKey(const ValueKey('terminal-return-key')), findsOneWidget);
+
+    // Keyboard button toggles open -> closed cleanly.
+    final toggle = find.byKey(const ValueKey('terminal-keyboard-toggle'));
+    expect(toggle, findsOneWidget);
+    expect(find.byIcon(Icons.keyboard_rounded), findsOneWidget);
+
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.keyboard_hide_rounded), findsOneWidget);
+
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.keyboard_rounded), findsOneWidget);
+
+    state.dispose();
+  });
+}
+
+class _RecordingTerminalTransport extends DemoPulsarClient {
+  final List<String> sent;
+  _RecordingTerminalTransport(this.sent);
+
+  @override
+  Future<TerminalStreamHandle> attachTerminal({
+    required String session,
+    required int cols,
+    required int rows,
+    String? viewTag,
+    required void Function(Uint8List data) onOutput,
+    required void Function() onClose,
+  }) async {
+    return TerminalStreamHandle(
+      send: (bytes) => sent.add(utf8.decode(bytes)),
+      resize: (_, __) {},
+      close: () async {},
+    );
+  }
 }

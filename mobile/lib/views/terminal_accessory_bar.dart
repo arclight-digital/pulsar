@@ -5,18 +5,16 @@ import '../state/app_state.dart';
 import '../theme/pulsar_theme.dart';
 import 'terminal_view.dart';
 
-/// Three-zone tactile accessory bar for coding agents on iOS and Android.
-/// Always rendered in Pulsar Dark theme so its keycaps, composer, and popup
-/// menus stay harmonious with the dark terminal surface in both OS appearances.
+/// Tactile accessory bar for coding agents on iOS and Android.
+/// Always rendered in Pulsar Dark theme so its keycaps and popup menus stay
+/// harmonious with the dark terminal surface in both OS appearances.
 class TerminalAccessoryBar extends StatefulWidget {
-  final String sessionName;
   final TerminalControllerBridge bridge;
   final AppState appState;
   final bool tabletMode;
 
   const TerminalAccessoryBar({
     super.key,
-    required this.sessionName,
     required this.bridge,
     required this.appState,
     this.tabletMode = false,
@@ -26,45 +24,35 @@ class TerminalAccessoryBar extends StatefulWidget {
   State<TerminalAccessoryBar> createState() => _TerminalAccessoryBarState();
 }
 
-class _TerminalAccessoryBarState extends State<TerminalAccessoryBar> {
-  final _composerController = TextEditingController();
-  final _composerFocus = FocusNode();
-  bool _showComposer = false;
+class _TerminalAccessoryBarState extends State<TerminalAccessoryBar>
+    with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeMetrics() {
+    if (mounted) setState(() {});
+  }
 
   @override
   void dispose() {
-    _composerController.dispose();
-    _composerFocus.dispose();
+    WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
 
-  void _toggleComposer() {
-    PulsarHaptics.selection();
-    setState(() => _showComposer = !_showComposer);
-    if (_showComposer) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _composerFocus.requestFocus();
-      });
-    } else {
-      _composerFocus.unfocus();
-      widget.bridge.showKeyboard();
-    }
-  }
-
-  void _submitComposer({required bool submit}) {
-    final trimmed = _composerController.text.trim();
-    if (trimmed.isEmpty) return;
-    PulsarHaptics.tap();
-    widget.bridge.sendPrompt(trimmed, submit: submit);
-    _composerController.clear();
-    _composerFocus.unfocus();
-    setState(() => _showComposer = false);
+  bool _isOsKeyboardVisible(BuildContext context) {
+    final view = View.maybeOf(context);
+    if (view == null || view.devicePixelRatio <= 0) return false;
+    return (view.viewInsets.bottom / view.devicePixelRatio) > 40;
   }
 
   @override
   Widget build(BuildContext context) {
     const c = PulsarColors.dark;
-    final keyboardVisible = MediaQuery.viewInsetsOf(context).bottom > 40;
+    final osKeyboardVisible = _isOsKeyboardVisible(context);
     final isApple = Theme.of(context).platform == TargetPlatform.iOS ||
         Theme.of(context).platform == TargetPlatform.macOS;
     final altLabel = isApple ? '⌥' : 'alt';
@@ -76,9 +64,9 @@ class _TerminalAccessoryBarState extends State<TerminalAccessoryBar> {
       child: ListenableBuilder(
         listenable: Listenable.merge([widget.bridge, widget.appState]),
         builder: (context, _) {
+          final keyboardOpen = osKeyboardVisible || widget.bridge.hasFocus;
           final collapsedTablet = widget.tabletMode &&
-              !keyboardVisible &&
-              !_showComposer &&
+              !osKeyboardVisible &&
               widget.appState.touchKeysCollapsed;
 
           if (collapsedTablet) {
@@ -94,249 +82,253 @@ class _TerminalAccessoryBarState extends State<TerminalAccessoryBar> {
                   top: BorderSide(color: c.border, width: 1),
                 ),
               ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (_showComposer) _buildPromptComposer(c),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
-                    child: Row(
-                      children: [
-                        // Leading pinned anchors: Compose + Esc
-                        _KeyPill(
-                          prominent: _showComposer,
-                          tooltip: _showComposer
-                              ? 'Close prompt composer'
-                              : 'Compose multi-line prompt',
-                          onTap: _toggleComposer,
-                          child: Icon(
-                            _showComposer ? Icons.close : Icons.chat_bubble_outline,
-                            size: 17,
-                            color: _showComposer ? c.onAccent : c.star,
-                          ),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+                child: Row(
+                  children: [
+                    // Leading pinned anchor: Esc
+                    _KeyPill(
+                      tooltip: 'Escape',
+                      onTap: () {
+                        widget.bridge.clearModifiers();
+                        if (widget.bridge.scrolledBack) {
+                          widget.bridge.exitScrollback();
+                        } else {
+                          widget.bridge.sendBytes([0x1B]);
+                        }
+                      },
+                      child: Text(
+                        'esc',
+                        style: PulsarFonts.monoStyle(
+                          size: 12,
+                          weight: FontWeight.w600,
+                          color: c.star,
                         ),
-                        const SizedBox(width: 6),
-                        _KeyPill(
-                          tooltip: 'Escape',
-                          onTap: () {
-                            widget.bridge.clearModifiers();
-                            widget.bridge.sendBytes([0x1B]);
-                          },
-                          child: Text(
-                            'esc',
-                            style: PulsarFonts.monoStyle(
-                              size: 12,
-                              weight: FontWeight.w600,
-                              color: c.star,
-                            ),
-                          ),
-                        ),
-                        _divider(c),
-
-                        // Center scrollable key rail
-                        Expanded(
-                          child: SingleChildScrollView(
-                            scrollDirection: Axis.horizontal,
-                            child: Row(
-                              children: [
-                                _ModifierPill(
-                                  title: 'ctrl',
-                                  semanticName: 'Control',
-                                  isArmed: widget.bridge.ctrlArmed,
-                                  onTap: widget.bridge.toggleCtrl,
-                                ),
-                                const SizedBox(width: 6),
-                                _ModifierPill(
-                                  title: altLabel,
-                                  semanticName: altSemantic,
-                                  isArmed: widget.bridge.altArmed,
-                                  onTap: widget.bridge.toggleAlt,
-                                ),
-                                const SizedBox(width: 6),
-                                _KeyPill(
-                                  tooltip: 'Tab',
-                                  onTap: () => widget.bridge.sendKeyWithModifiers([0x09]),
-                                  child: Text(
-                                    'tab',
-                                    style: PulsarFonts.monoStyle(
-                                      size: 12,
-                                      weight: FontWeight.w500,
-                                      color: c.star,
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 6),
-                                _KeyPill(
-                                  tooltip: 'Shift Tab',
-                                  onTap: () {
-                                    widget.bridge.clearModifiers();
-                                    widget.bridge.sendBytes([0x1B, 0x5B, 0x5A]);
-                                  },
-                                  child: Text(
-                                    '⇧tab',
-                                    style: PulsarFonts.monoStyle(
-                                      size: 12,
-                                      weight: FontWeight.w500,
-                                      color: c.star,
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 6),
-                                _KeyPill(
-                                  tooltip: 'Insert newline without submitting',
-                                  onTap: () {
-                                    widget.bridge.clearModifiers();
-                                    widget.bridge.sendBytes([0x1B, 0x0D]);
-                                  },
-                                  child: Text(
-                                    newlineLabel,
-                                    style: PulsarFonts.monoStyle(
-                                      size: 12,
-                                      weight: FontWeight.w500,
-                                      color: c.star,
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 6),
-                                _KeyPill(
-                                  tooltip: 'Control C interrupt',
-                                  onTap: () {
-                                    widget.bridge.clearModifiers();
-                                    widget.bridge.sendBytes([0x03]);
-                                  },
-                                  child: Text(
-                                    '^C',
-                                    style: PulsarFonts.monoStyle(
-                                      size: 12,
-                                      weight: FontWeight.w500,
-                                      color: c.star,
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 6),
-                                _KeyPill(
-                                  tooltip: 'Control D',
-                                  onTap: () {
-                                    widget.bridge.clearModifiers();
-                                    widget.bridge.sendBytes([0x04]);
-                                  },
-                                  child: Text(
-                                    '^D',
-                                    style: PulsarFonts.monoStyle(
-                                      size: 12,
-                                      weight: FontWeight.w500,
-                                      color: c.star,
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 6),
-                                _KeyPill(
-                                  tooltip: 'Control L redraw',
-                                  onTap: () {
-                                    widget.bridge.clearModifiers();
-                                    widget.bridge.sendBytes([0x0C]);
-                                  },
-                                  child: Text(
-                                    '^L',
-                                    style: PulsarFonts.monoStyle(
-                                      size: 12,
-                                      weight: FontWeight.w500,
-                                      color: c.star,
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 6),
-                                _RepeatableArrowPill(
-                                  icon: Icons.arrow_back,
-                                  tooltip: 'Left arrow',
-                                  onFire: () => widget.bridge.sendArrow(TerminalArrow.left),
-                                ),
-                                const SizedBox(width: 5),
-                                _RepeatableArrowPill(
-                                  icon: Icons.arrow_downward,
-                                  tooltip: 'Down arrow',
-                                  onFire: () => widget.bridge.sendArrow(TerminalArrow.down),
-                                ),
-                                const SizedBox(width: 5),
-                                _RepeatableArrowPill(
-                                  icon: Icons.arrow_upward,
-                                  tooltip: 'Up arrow',
-                                  onFire: () => widget.bridge.sendArrow(TerminalArrow.up),
-                                ),
-                                const SizedBox(width: 5),
-                                _RepeatableArrowPill(
-                                  icon: Icons.arrow_forward,
-                                  tooltip: 'Right arrow',
-                                  onFire: () => widget.bridge.sendArrow(TerminalArrow.right),
-                                ),
-                                const SizedBox(width: 6),
-                                _buildFnMenu(c),
-                                const SizedBox(width: 6),
-                                _KeyPill(
-                                  tooltip: 'Paste clipboard',
-                                  onTap: () async {
-                                    final data = await Clipboard.getData(Clipboard.kTextPlain);
-                                    final text = data?.text;
-                                    if (text != null && text.isNotEmpty) {
-                                      widget.bridge.sendPaste(text);
-                                    }
-                                  },
-                                  child: Icon(
-                                    Icons.content_paste_rounded,
-                                    size: 16,
-                                    color: c.star,
-                                  ),
-                                ),
-                                const SizedBox(width: 6),
-                                _buildFontSizeMenu(c),
-                              ],
-                            ),
-                          ),
-                        ),
-
-                        _divider(c),
-
-                        // Trailing pinned: Show / Hide Keyboard (plus tablet collapse)
-                        if (widget.tabletMode &&
-                            !keyboardVisible &&
-                            !_showComposer) ...[
-                          _KeyPill(
-                            key: const ValueKey('toggle-touch-keys'),
-                            tooltip: 'Hide touch keys',
-                            onTap: () =>
-                                widget.appState.setTouchKeysCollapsed(true),
-                            child: Icon(
-                              Icons.keyboard_arrow_down_rounded,
-                              size: 18,
-                              color: c.dim,
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                        ],
-                        _KeyPill(
-                          tooltip: (keyboardVisible || _showComposer)
-                              ? 'Hide keyboard'
-                              : 'Show keyboard',
-                          onTap: () {
-                            if (keyboardVisible || _showComposer) {
-                              _composerFocus.unfocus();
-                              widget.bridge.hideKeyboard();
-                            } else {
-                              widget.bridge.showKeyboard();
-                            }
-                          },
-                          child: Icon(
-                            (keyboardVisible || _showComposer)
-                                ? Icons.keyboard_hide_rounded
-                                : Icons.keyboard_rounded,
-                            size: 18,
-                            color: c.star,
-                          ),
-                        ),
-                      ],
+                      ),
                     ),
-                  ),
-                ],
+                    _divider(c),
+
+                    // Center scrollable key rail
+                    Expanded(
+                      child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: Row(
+                          children: [
+                            _ModifierPill(
+                              title: 'ctrl',
+                              semanticName: 'Control',
+                              isArmed: widget.bridge.ctrlArmed,
+                              onTap: widget.bridge.toggleCtrl,
+                            ),
+                            const SizedBox(width: 6),
+                            _ModifierPill(
+                              title: altLabel,
+                              semanticName: altSemantic,
+                              isArmed: widget.bridge.altArmed,
+                              onTap: widget.bridge.toggleAlt,
+                            ),
+                            const SizedBox(width: 6),
+                            _KeyPill(
+                              tooltip: 'Tab',
+                              onTap: () =>
+                                  widget.bridge.sendKeyWithModifiers([0x09]),
+                              child: Text(
+                                'tab',
+                                style: PulsarFonts.monoStyle(
+                                  size: 12,
+                                  weight: FontWeight.w500,
+                                  color: c.star,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            _KeyPill(
+                              tooltip: 'Shift Tab',
+                              onTap: () {
+                                widget.bridge.clearModifiers();
+                                widget.bridge.sendBytes([0x1B, 0x5B, 0x5A]);
+                              },
+                              child: Text(
+                                '⇧tab',
+                                style: PulsarFonts.monoStyle(
+                                  size: 12,
+                                  weight: FontWeight.w500,
+                                  color: c.star,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            _KeyPill(
+                              key: const ValueKey('terminal-return-key'),
+                              tooltip: 'Return',
+                              onTap: () =>
+                                  widget.bridge.sendKeyWithModifiers([0x0D]),
+                              child: Text(
+                                '↩',
+                                style: PulsarFonts.monoStyle(
+                                  size: 13,
+                                  weight: FontWeight.w600,
+                                  color: c.star,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            _KeyPill(
+                              tooltip: 'Insert newline without submitting',
+                              onTap: () {
+                                widget.bridge.clearModifiers();
+                                widget.bridge.sendBytes([0x1B, 0x0D]);
+                              },
+                              child: Text(
+                                newlineLabel,
+                                style: PulsarFonts.monoStyle(
+                                  size: 12,
+                                  weight: FontWeight.w500,
+                                  color: c.star,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            _KeyPill(
+                              tooltip: 'Control C interrupt',
+                              onTap: () {
+                                widget.bridge.clearModifiers();
+                                widget.bridge.sendBytes([0x03]);
+                              },
+                              child: Text(
+                                '^C',
+                                style: PulsarFonts.monoStyle(
+                                  size: 12,
+                                  weight: FontWeight.w500,
+                                  color: c.star,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            _KeyPill(
+                              tooltip: 'Control D',
+                              onTap: () {
+                                widget.bridge.clearModifiers();
+                                widget.bridge.sendBytes([0x04]);
+                              },
+                              child: Text(
+                                '^D',
+                                style: PulsarFonts.monoStyle(
+                                  size: 12,
+                                  weight: FontWeight.w500,
+                                  color: c.star,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            _KeyPill(
+                              tooltip: 'Control L redraw',
+                              onTap: () {
+                                widget.bridge.clearModifiers();
+                                widget.bridge.sendBytes([0x0C]);
+                              },
+                              child: Text(
+                                '^L',
+                                style: PulsarFonts.monoStyle(
+                                  size: 12,
+                                  weight: FontWeight.w500,
+                                  color: c.star,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            _RepeatableArrowPill(
+                              icon: Icons.arrow_back,
+                              tooltip: 'Left arrow',
+                              onFire: () =>
+                                  widget.bridge.sendArrow(TerminalArrow.left),
+                            ),
+                            const SizedBox(width: 5),
+                            _RepeatableArrowPill(
+                              icon: Icons.arrow_downward,
+                              tooltip: 'Down arrow',
+                              onFire: () =>
+                                  widget.bridge.sendArrow(TerminalArrow.down),
+                            ),
+                            const SizedBox(width: 5),
+                            _RepeatableArrowPill(
+                              icon: Icons.arrow_upward,
+                              tooltip: 'Up arrow',
+                              onFire: () =>
+                                  widget.bridge.sendArrow(TerminalArrow.up),
+                            ),
+                            const SizedBox(width: 5),
+                            _RepeatableArrowPill(
+                              icon: Icons.arrow_forward,
+                              tooltip: 'Right arrow',
+                              onFire: () =>
+                                  widget.bridge.sendArrow(TerminalArrow.right),
+                            ),
+                            const SizedBox(width: 6),
+                            _buildFnMenu(c),
+                            const SizedBox(width: 6),
+                            _KeyPill(
+                              tooltip: 'Paste clipboard',
+                              onTap: () async {
+                                final data = await Clipboard.getData(
+                                  Clipboard.kTextPlain,
+                                );
+                                final text = data?.text;
+                                if (text != null && text.isNotEmpty) {
+                                  widget.bridge.sendPaste(text);
+                                }
+                              },
+                              child: Icon(
+                                Icons.content_paste_rounded,
+                                size: 16,
+                                color: c.star,
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            _buildFontSizeMenu(c),
+                          ],
+                        ),
+                      ),
+                    ),
+
+                    _divider(c),
+
+                    // Trailing pinned: Show / Hide Keyboard toggle (plus tablet collapse)
+                    if (widget.tabletMode && !osKeyboardVisible) ...[
+                      _KeyPill(
+                        key: const ValueKey('toggle-touch-keys'),
+                        tooltip: 'Hide touch keys',
+                        onTap: () =>
+                            widget.appState.setTouchKeysCollapsed(true),
+                        child: Icon(
+                          Icons.keyboard_arrow_down_rounded,
+                          size: 18,
+                          color: c.dim,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                    ],
+                    _KeyPill(
+                      key: const ValueKey('terminal-keyboard-toggle'),
+                      tooltip:
+                          keyboardOpen ? 'Hide keyboard' : 'Show keyboard',
+                      onTap: () {
+                        if (keyboardOpen) {
+                          widget.bridge.hideKeyboard();
+                        } else {
+                          widget.bridge.showKeyboard();
+                        }
+                      },
+                      child: Icon(
+                        keyboardOpen
+                            ? Icons.keyboard_hide_rounded
+                            : Icons.keyboard_rounded,
+                        size: 18,
+                        color: c.star,
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           );
@@ -359,13 +351,6 @@ class _TerminalAccessoryBarState extends State<TerminalAccessoryBar> {
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
         child: Row(
           children: [
-            _CompactBarAction(
-              icon: Icons.chat_bubble_outline,
-              label: 'Prompt',
-              tooltip: 'Compose multi-line prompt',
-              onTap: _toggleComposer,
-            ),
-            const SizedBox(width: 6),
             _CompactBarAction(
               label: 'esc',
               mono: true,
@@ -462,58 +447,6 @@ class _TerminalAccessoryBarState extends State<TerminalAccessoryBar> {
       width: 1,
       height: 24,
       color: c.border,
-    );
-  }
-
-  Widget _buildPromptComposer(PulsarColors c) {
-    final canSend = _composerController.text.trim().isNotEmpty;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(10, 8, 10, 2),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.end,
-        children: [
-          Expanded(
-            child: TextField(
-              controller: _composerController,
-              focusNode: _composerFocus,
-              minLines: 1,
-              maxLines: 5,
-              style: TextStyle(fontSize: 14, color: c.star),
-              textInputAction: TextInputAction.newline,
-              onChanged: (_) => setState(() {}),
-              decoration: InputDecoration(
-                hintText: 'Prompt ${widget.sessionName}…',
-                isDense: true,
-                fillColor: c.elevated,
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 10,
-                ),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(20),
-                  borderSide: BorderSide(color: c.border),
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(width: 8),
-          GestureDetector(
-            onLongPress: canSend ? () => _submitComposer(submit: false) : null,
-            child: Tooltip(
-              message: 'Send (long-press to paste without Enter)',
-              child: FilledButton(
-                onPressed: canSend ? () => _submitComposer(submit: true) : null,
-                style: FilledButton.styleFrom(
-                  shape: const CircleBorder(),
-                  padding: const EdgeInsets.all(10),
-                  minimumSize: const Size(42, 42),
-                ),
-                child: const Icon(Icons.arrow_upward, size: 19),
-              ),
-            ),
-          ),
-        ],
-      ),
     );
   }
 

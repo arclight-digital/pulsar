@@ -220,6 +220,7 @@ class _ShellSplitPanelState extends State<ShellSplitPanel> {
                       ),
                       autofocus: false,
                       deleteDetection: true,
+                      keyboardType: TextInputType.multiline,
                       padding: const EdgeInsets.symmetric(
                         horizontal: 8,
                         vertical: 4,
