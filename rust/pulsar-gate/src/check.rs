@@ -341,6 +341,7 @@ fn record_checked_tree(repo: &str) {
         "--",
         "rust",
         "build",
+        "mobile",
         "system_files",
         "system_files.nvidia",
         "system_files.installer",
@@ -939,10 +940,117 @@ fn body(homes: &mut Vec<String>) -> R<i32> {
     }
     echo("ok");
 
+    check_mobile(&repo)?;
+
     record_checked_tree(&repo);
 
     say("all checks passed");
     Ok(0)
+}
+
+/// Mobile app static analysis and tests, pinned to the exact Flutter version in
+/// `mobile/.flutter-version` (kept in lockstep with `.github/workflows/mobile-release.yml`).
+/// Runs `dart analyze --fatal-infos --fatal-warnings` (same analyzer and
+/// `analysis_options.yaml` as `flutter analyze`, without spawning the inotify-heavy
+/// analysis server) and `flutter test --no-pub`.
+fn check_mobile(repo: &str) -> R<()> {
+    let mobile_dir = std::path::Path::new(repo).join("mobile");
+    if !mobile_dir.join("pubspec.yaml").is_file() {
+        return Ok(());
+    }
+    say("mobile app (dart analyze and flutter test)");
+    let ver_path = mobile_dir.join(".flutter-version");
+    let ver = std::fs::read_to_string(&ver_path)
+        .map_err(|e| {
+            warn(&format!("FAIL: cannot read {}: {e}", ver_path.display()));
+            Fail::Code(1)
+        })?
+        .trim()
+        .to_string();
+    if ver.is_empty() {
+        return fail("FAIL: mobile/.flutter-version is empty");
+    }
+
+    let workflow_path = std::path::Path::new(repo).join(".github/workflows/mobile-release.yml");
+    if workflow_path.is_file() {
+        let wf = std::fs::read_to_string(&workflow_path).unwrap_or_default();
+        let needle = format!("FLUTTER_VERSION: \"{ver}\"");
+        if !wf.contains(&needle) {
+            return fail(&format!(
+                "FAIL: .github/workflows/mobile-release.yml does not pin {needle} (must match mobile/.flutter-version)"
+            ));
+        }
+    }
+
+    let cache_root = std::env::var("XDG_CACHE_HOME")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var("HOME").ok().filter(|s| !s.is_empty()).map(|h| std::path::PathBuf::from(h).join(".cache")))
+        .unwrap_or_else(|| std::path::PathBuf::from("/var/tmp"))
+        .join("pulsar/flutter");
+    let sdk_dir = cache_root.join(&ver);
+    let pub_cache = cache_root.join("pub-cache");
+    let flutter_bin = sdk_dir.join("bin/flutter");
+    let dart_bin = sdk_dir.join("bin/cache/dart-sdk/bin/dart");
+
+    if !flutter_bin.is_file() || !dart_bin.is_file() {
+        echo(&format!("caching pinned Flutter {ver} SDK in {}", sdk_dir.display()));
+        std::fs::create_dir_all(&cache_root).map_err(|e| {
+            warn(&format!("FAIL: cannot create {}: {e}", cache_root.display()));
+            Fail::Code(1)
+        })?;
+        let tmp_dir = cache_root.join(format!("{ver}.tmp.{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).map_err(|e| {
+            warn(&format!("FAIL: cannot create {}: {e}", tmp_dir.display()));
+            Fail::Code(1)
+        })?;
+        let url = format!("https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_{ver}-stable.tar.xz");
+        let cmd = format!(
+            "curl -fsSL {} | tar -xJ --strip-components=1 -C {}",
+            shell_quote(&url),
+            shell_quote(&tmp_dir.to_string_lossy())
+        );
+        let rc = proc::call(NAME, &["bash", "-o", "pipefail", "-c", &cmd])?;
+        if rc != 0 {
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            return fail(&format!("FAIL: failed to download Flutter {ver} SDK from {url}"));
+        }
+        let _ = std::fs::remove_dir_all(&sdk_dir);
+        std::fs::rename(&tmp_dir, &sdk_dir).map_err(|e| {
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            warn(&format!("FAIL: cannot place Flutter SDK at {}: {e}", sdk_dir.display()));
+            Fail::Code(1)
+        })?;
+    }
+    let _ = std::fs::create_dir_all(&pub_cache);
+
+    let run_mobile = |bin: &std::path::Path, args: &[&str]| -> R<()> {
+        let mut c = Command::new(bin);
+        c.args(args)
+            .current_dir(&mobile_dir)
+            .env("PUB_CACHE", &pub_cache)
+            .env("FLUTTER_SUPPRESS_ANALYTICS", "true")
+            .stdin(Stdio::null());
+        let status = c.status().map_err(|e| {
+            warn(&format!("FAIL: failed to run {}: {e}", bin.display()));
+            Fail::Code(1)
+        })?;
+        if !status.success() {
+            return Err(Fail::Code(status.code().unwrap_or(1)));
+        }
+        Ok(())
+    };
+
+    run_mobile(&flutter_bin, &["pub", "get"])?;
+    run_mobile(&dart_bin, &["analyze", "--fatal-infos", "--fatal-warnings"])?;
+    run_mobile(&flutter_bin, &["test", "--no-pub"])?;
+    Ok(())
+}
+
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
 }
 
 /// A command's status and its output less trailing newlines (its errors go

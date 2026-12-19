@@ -19,7 +19,10 @@ contributor rules).
   XML/SVG validation, `cargo test --offline --locked` for `rust/` and
   `build/pulsar-build/`, all `rust/pulsar-tests` targets (including
   `prose-rules` and `design-rules`), the container tests (`driver-check`,
-  `network-sinks`, `node::`), and the CLI smoke check.
+  `network-sinks`, `node::`), the CLI smoke check, and the `mobile/` Flutter
+  checks (`mobile/.flutter-version` lockstep with
+  `.github/workflows/mobile-release.yml`, `flutter pub get`,
+  `dart analyze --fatal-infos --fatal-warnings`, and `flutter test --no-pub`).
 - Never rely on bare `cargo test -p pulsar-tests --test <name>` without
   `PULSAR_RUST_BIN` and `PULSAR_CLI`: tests that need release binaries print
   `ok` while skipping their cases.

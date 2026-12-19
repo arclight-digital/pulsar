@@ -46,7 +46,7 @@ if ! git diff --quiet HEAD || ! git diff --cached --quiet; then
 fi
 
 untracked=$(git ls-files --others --exclude-standard -- \
-  rust build system_files system_files.nvidia system_files.installer system_files.rpi scripts assets docs)
+  rust build mobile system_files system_files.nvidia system_files.installer system_files.rpi scripts assets docs)
 if [ -n "${untracked}" ]; then
   printf 'pre-push: untracked files exist under checked paths; remove or commit them before pushing to main:\n%s\n' \
     "${untracked}" >&2

@@ -1924,3 +1924,50 @@ fn check_records_passed_tree_stamp_and_pre_push_guards_main_only() {
     assert_eq!(rc, 1, "{err}");
     assert!(err.contains("uncommitted changes"), "{err}");
 }
+
+#[test]
+fn check_mobile_verifies_flutter_version_pin_and_runs_analyze_and_test() {
+    let t = check_setup();
+    t.write("repo/mobile/pubspec.yaml", "name: pulsar_agents\n");
+    t.write("repo/mobile/.flutter-version", "3.50.3\n");
+    t.write("repo/.github/workflows/mobile-release.yml", "env:\n  FLUTTER_VERSION: \"3.49.0\"\n");
+
+    let cache = t.p("xdg-cache");
+    let sdk = cache.join("pulsar/flutter/3.50.3");
+    t.write(
+        "xdg-cache/pulsar/flutter/3.50.3/bin/flutter",
+        "#!/bin/sh\necho \"flutter $*\" >> \"$T/mobile-calls\"\nexit \"${FLUTTER_RC:-0}\"\n",
+    );
+    t.write(
+        "xdg-cache/pulsar/flutter/3.50.3/bin/cache/dart-sdk/bin/dart",
+        "#!/bin/sh\necho \"dart $*\" >> \"$T/mobile-calls\"\nexit \"${DART_RC:-0}\"\n",
+    );
+    t.chmod_x("xdg-cache/pulsar/flutter/3.50.3/bin/flutter");
+    t.chmod_x("xdg-cache/pulsar/flutter/3.50.3/bin/cache/dart-sdk/bin/dart");
+    let cache_s = cache.to_string_lossy().into_owned();
+    let _ = sdk;
+
+    // Workflow drift from mobile/.flutter-version must fail before running flutter.
+    let (rc, _out, err) = check(&t, &[("XDG_CACHE_HOME", &cache_s)]);
+    assert_eq!(rc, 1, "{err}");
+    assert!(err.contains("FLUTTER_VERSION: \"3.50.3\""), "{err}");
+    assert!(!t.p("mobile-calls").exists());
+
+    // Matching pin runs pub get, dart analyze, and flutter test in order.
+    t.write("repo/.github/workflows/mobile-release.yml", "env:\n  FLUTTER_VERSION: \"3.50.3\"\n");
+    let (rc, out, err) = check(&t, &[("XDG_CACHE_HOME", &cache_s)]);
+    assert_eq!(rc, 0, "{out}{err}");
+    assert_eq!(
+        t.read("mobile-calls"),
+        "flutter pub get\ndart analyze --fatal-infos --fatal-warnings\nflutter test --no-pub\n"
+    );
+
+    // An analyzer failure stops check.sh immediately without running tests.
+    let _ = std::fs::remove_file(t.p("mobile-calls"));
+    let (rc, _out, err) = check(&t, &[("XDG_CACHE_HOME", &cache_s), ("DART_RC", "1")]);
+    assert_eq!(rc, 1, "{err}");
+    assert_eq!(
+        t.read("mobile-calls"),
+        "flutter pub get\ndart analyze --fatal-infos --fatal-warnings\n"
+    );
+}

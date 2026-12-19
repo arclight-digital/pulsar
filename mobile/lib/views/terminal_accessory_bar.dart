@@ -574,7 +574,6 @@ class _KeyPillVisual extends StatelessWidget {
 class _KeyPill extends StatelessWidget {
   final Widget child;
   final String tooltip;
-  final bool prominent;
   final VoidCallback onTap;
 
   const _KeyPill({
@@ -582,7 +581,6 @@ class _KeyPill extends StatelessWidget {
     required this.child,
     required this.tooltip,
     required this.onTap,
-    this.prominent = false,
   });
 
   @override
@@ -600,7 +598,7 @@ class _KeyPill extends StatelessWidget {
               PulsarHaptics.tap();
               onTap();
             },
-            child: _KeyPillVisual(prominent: prominent, child: child),
+            child: _KeyPillVisual(child: child),
           ),
         ),
       ),

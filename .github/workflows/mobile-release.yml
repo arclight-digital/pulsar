@@ -24,6 +24,10 @@ on:
 permissions:
   contents: read
 
+env:
+  # Must match mobile/.flutter-version (checked by ./scripts/check.sh).
+  FLUTTER_VERSION: "3.50.3"
+
 jobs:
   test:
     name: Analyze & Test
@@ -36,6 +40,7 @@ jobs:
 
       - uses: subosito/flutter-action@v2
         with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
 
@@ -43,10 +48,12 @@ jobs:
         run: flutter pub get
 
       - name: Static analysis
-        run: flutter analyze
+        run: |
+          dart analyze --fatal-infos --fatal-warnings
+          flutter analyze --no-pub
 
       - name: Unit and widget tests
-        run: flutter test
+        run: flutter test --no-pub
 
   android:
     name: Android Release (.aab & .apk)
@@ -66,6 +73,7 @@ jobs:
 
       - uses: subosito/flutter-action@v2
         with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
 
@@ -126,6 +134,7 @@ jobs:
 
       - uses: subosito/flutter-action@v2
         with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
 

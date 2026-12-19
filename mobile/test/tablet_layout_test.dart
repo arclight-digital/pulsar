@@ -687,7 +687,7 @@ void main() {
     // Toggle demo mode back off via the header options menu
     await tester.tap(find.byKey(const ValueKey('sidebar-options-menu')));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Demo mode'));
+    await tester.tap(find.text('Demo mode'), warnIfMissed: false);
     await tester.pumpAndSettle();
 
     expect(state.demoModeEnabled, isFalse);
