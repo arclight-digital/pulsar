@@ -640,8 +640,11 @@ class _HomeScreenState extends State<HomeScreen> {
                     child: IconButton(
                       key: const ValueKey('sidebar-collapse-toggle'),
                       visualDensity: VisualDensity.compact,
+                      style: const ButtonStyle(
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
                       constraints: const BoxConstraints(
-                        minWidth: 34,
+                        minWidth: 32,
                         minHeight: 36,
                       ),
                       padding: EdgeInsets.zero,
@@ -656,7 +659,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                     ),
                   ),
-                  const SizedBox(width: 2),
+                  const SizedBox(width: 4),
                 ] else ...[
                   SvgPicture.asset(
                     'assets/images/AgentsGlyph.svg',
@@ -671,7 +674,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: PulsarFonts.displayStyle(
-                      size: isWide ? 18 : 22,
+                      size: isWide ? 17 : 22,
                       weight: FontWeight.w700,
                       color: c.star,
                     ),
@@ -679,15 +682,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
                 PopupMenuButton<ThemeMode>(
                   tooltip: 'Appearance',
-                  icon: Icon(
-                    switch (state.themeMode) {
-                      ThemeMode.dark => Icons.dark_mode_outlined,
-                      ThemeMode.light => Icons.light_mode_outlined,
-                      ThemeMode.system => Icons.contrast,
-                    },
-                    size: isWide ? 19 : 22,
-                    color: c.dim,
-                  ),
+                  padding: EdgeInsets.zero,
                   onSelected: (mode) {
                     PulsarHaptics.selection();
                     state.setThemeMode(mode);
@@ -709,11 +704,26 @@ class _HomeScreenState extends State<HomeScreen> {
                       child: const Text('Light'),
                     ),
                   ],
+                  child: SizedBox(
+                    width: isWide ? 32 : 40,
+                    height: 36,
+                    child: Center(
+                      child: Icon(
+                        switch (state.themeMode) {
+                          ThemeMode.dark => Icons.dark_mode_outlined,
+                          ThemeMode.light => Icons.light_mode_outlined,
+                          ThemeMode.system => Icons.contrast,
+                        },
+                        size: isWide ? 19 : 22,
+                        color: c.dim,
+                      ),
+                    ),
+                  ),
                 ),
                 if (isWide)
                   PopupMenuButton<String>(
                     tooltip: 'Sidebar options',
-                    icon: Icon(Icons.more_horiz, size: 19, color: c.dim),
+                    padding: EdgeInsets.zero,
                     onSelected: (choice) {
                       PulsarHaptics.selection();
                       switch (choice) {
@@ -742,11 +752,27 @@ class _HomeScreenState extends State<HomeScreen> {
                         child: Text('Pair a Pulsar machine'),
                       ),
                     ],
+                    child: SizedBox(
+                      width: 32,
+                      height: 36,
+                      child: Center(
+                        child: Icon(Icons.more_horiz, size: 19, color: c.dim),
+                      ),
+                    ),
                   ),
                 IconButton(
                   key: const ValueKey('sidebar-new-session-button'),
                   tooltip: 'New session',
                   visualDensity: isWide ? VisualDensity.compact : null,
+                  style: isWide
+                      ? const ButtonStyle(
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        )
+                      : null,
+                  constraints: isWide
+                      ? const BoxConstraints(minWidth: 32, minHeight: 36)
+                      : null,
+                  padding: isWide ? EdgeInsets.zero : null,
                   onPressed: state.selectedHost == null ? null : _openNewSession,
                   icon: Icon(
                     isWide ? Icons.add : Icons.add_comment_outlined,

@@ -343,6 +343,7 @@ class InboxMessageCard extends StatelessWidget {
                             vertical: 6,
                           ),
                           textStyle: const TextStyle(
+                            fontFamily: PulsarFonts.display,
                             fontSize: 12,
                             fontWeight: FontWeight.w600,
                           ),
@@ -358,7 +359,10 @@ class InboxMessageCard extends StatelessWidget {
                             horizontal: 10,
                             vertical: 6,
                           ),
-                          textStyle: const TextStyle(fontSize: 12),
+                          textStyle: const TextStyle(
+                            fontFamily: PulsarFonts.display,
+                            fontSize: 12,
+                          ),
                         ),
                       ),
                   ],

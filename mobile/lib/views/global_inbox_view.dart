@@ -108,7 +108,7 @@ class _GlobalInboxScreenState extends State<GlobalInboxScreen> {
             ? 'Inbox · All machines'
             : 'Inbox';
 
-        return Scaffold(
+        final scaffold = Scaffold(
           backgroundColor: Colors.transparent,
           appBar: AppBar(
             automaticallyImplyLeading: !widget.embedded,
@@ -124,8 +124,9 @@ class _GlobalInboxScreenState extends State<GlobalInboxScreen> {
               ),
             ],
           ),
-          body: widget.embedded ? body : PulsarBackdrop(child: body),
+          body: body,
         );
+        return widget.embedded ? scaffold : PulsarBackdrop(child: scaffold);
       },
     );
   }

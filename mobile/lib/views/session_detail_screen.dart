@@ -102,7 +102,7 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
       builder: (context, _) {
         final session = _session;
         if (session == null) {
-          return Scaffold(
+          final missing = Scaffold(
             backgroundColor: Colors.transparent,
             appBar: AppBar(automaticallyImplyLeading: !widget.embedded),
             body: Center(
@@ -112,6 +112,7 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
               ),
             ),
           );
+          return widget.embedded ? missing : PulsarBackdrop(child: missing);
         }
 
         final unreadCount = widget.appState.messages
@@ -520,54 +521,56 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
       ],
     );
 
-    return Scaffold(
-      backgroundColor: Colors.transparent,
-      appBar: AppBar(
-        automaticallyImplyLeading: true,
-        titleSpacing: 0,
-        title: Row(
-          children: [
-            SessionGlyph(
-              seed: session.iconSeed,
-              state: session.state,
-              size: 28,
-            ),
-            const SizedBox(width: 9),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    session.displayTitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: PulsarFonts.displayStyle(size: 15, color: c.star),
-                  ),
-                  Text(
-                    subtitleParts.join(' · '),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: PulsarFonts.monoStyle(
-                      size: 11,
-                      weight: FontWeight.w500,
-                      color: c.dim,
-                    ),
-                  ),
-                ],
+    return PulsarBackdrop(
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        appBar: AppBar(
+          automaticallyImplyLeading: true,
+          titleSpacing: 0,
+          title: Row(
+            children: [
+              SessionGlyph(
+                seed: session.iconSeed,
+                state: session.state,
+                size: 28,
               ),
+              const SizedBox(width: 9),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      session.displayTitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: PulsarFonts.displayStyle(size: 15, color: c.star),
+                    ),
+                    Text(
+                      subtitleParts.join(' · '),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: PulsarFonts.monoStyle(
+                        size: 11,
+                        weight: FontWeight.w500,
+                        color: c.dim,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            _buildSessionMenu(
+              context,
+              session: session,
+              isLive: isLive,
+              tabletMode: false,
             ),
           ],
         ),
-        actions: [
-          _buildSessionMenu(
-            context,
-            session: session,
-            isLive: isLive,
-            tabletMode: false,
-          ),
-        ],
+        body: content,
       ),
-      body: PulsarBackdrop(child: content),
     );
   }
 

@@ -628,4 +628,29 @@ void main() {
       state.dispose();
     });
   }
+
+  testWidgets('Tablet sidebar header leaves room for full Pulsar Agents title',
+      (tester) async {
+    await _setSurfaceSize(tester, const Size(1280, 800));
+
+    final state = AppState();
+    state.selectHost(HostConfig.demo.id);
+    await state.refresh();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: PulsarTheme.build(Brightness.dark),
+        home: HomeScreen(appState: state, onConsumedPairCode: () {}),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final titleFinder = find.text('Pulsar Agents');
+    expect(titleFinder, findsOneWidget);
+    // Compact 32dp header buttons inside the 304dp sidebar leave >= 150dp for
+    // the title (Host Grotesk 17px bold needs ~112dp).
+    expect(tester.getSize(titleFinder).width, greaterThanOrEqualTo(150));
+
+    state.dispose();
+  });
 }
