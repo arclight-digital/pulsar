@@ -1498,6 +1498,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "pulsar-discord-media"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "hex",
+ "libc",
+ "openssl",
+ "serde",
+ "serde_json",
+ "sha2",
+ "ureq",
+]
+
+[[package]]
 name = "pulsar-esp-fallback"
 version = "0.1.0"
 dependencies = [

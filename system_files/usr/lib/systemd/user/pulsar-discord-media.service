@@ -1,0 +1,20 @@
+# Transcodes HEVC (H.265) and non-basic H.264 videos for Flatpak Discord, whose
+# Linux Electron build omits HEVC decoding and only ships OpenH264 (8-bit 4:2:0).
+# Listens on 127.0.0.1 and configures Discord's discord-flags.conf with a
+# CDN-only PAC (failing open to DIRECT if stopped) and an SPKI pin for its own
+# per-user certificate.
+[Unit]
+Description=Transcode unsupported videos for Flatpak Discord
+Documentation=https://github.com/arclight-digital/pulsar/blob/main/rust/pulsar-discord-media/src/lib.rs
+ConditionUser=!@system
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+ExecStart=/usr/libexec/pulsar/pulsar-discord-media
+Restart=on-failure
+RestartSec=10
+Nice=10
+
+[Install]
+WantedBy=graphical-session.target

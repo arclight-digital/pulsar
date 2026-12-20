@@ -35,7 +35,8 @@ RUN dnf5 install -y cargo && \
 # ---------------------------------------------------------------------------
 # rust: Pulsar's own programs (rust/), as the Containerfile's rust stage
 # builds them, less what this image has no use for: the gaming helpers
-# (gamemode-group, steam-grants, steam-gpu-watch, pulsar-presence, gg and
+# (gamemode-group, steam-grants, steam-gpu-watch, pulsar-presence,
+# pulsar-discord-media, gg and
 # ggm), the NVIDIA and sched_ext ones (gl-nvidia, akmods-cert,
 # sign-file-oracle, check-scx-btf and its greenboot check), alive-timeout
 # (gamemode's hook), and the live installer's programs.
@@ -106,6 +107,7 @@ RUN rm -rf \
     /usr/lib/systemd/user/pulsar-gl-check.service \
     /usr/lib/systemd/user/pulsar-gpu-fault-watch.service \
     /usr/lib/systemd/user/pulsar-presence.service \
+    /usr/lib/systemd/user/pulsar-discord-media.service \
     /usr/lib/systemd/user/pulsar-steam-gl-profile.service \
     /usr/lib/systemd/user/pulsar-steam-gpu-watch.service \
     /usr/share/pulsar/nvidia \

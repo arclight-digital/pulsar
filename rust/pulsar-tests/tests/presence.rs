@@ -23,3 +23,17 @@ fn presence_the_image_installs_it_enables_it_for_every_account_and_links_discord
         "L %t/discord-ipc-0 - - - - app/com.discordapp.Discord/discord-ipc-0"
     ));
 }
+
+#[test]
+fn discord_media_the_image_installs_it_and_enables_it_for_every_account() {
+    let unit = "system_files/usr/lib/systemd/user/pulsar-discord-media.service";
+    assert!(image_installs_rust("pulsar-discord-media"));
+    assert!(image_enables_global("pulsar-discord-media.service"));
+    assert!(file_has_line(
+        "system_files/usr/lib/systemd/user-preset/50-pulsar.preset",
+        "enable pulsar-discord-media.service"
+    ));
+    assert!(image_preset_checked("pulsar-discord-media.service"));
+    assert!(file_has_line(unit, "ExecStart=/usr/libexec/pulsar/pulsar-discord-media"));
+    assert!(file_has_line(unit, "WantedBy=graphical-session.target"));
+}

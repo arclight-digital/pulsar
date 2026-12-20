@@ -69,6 +69,7 @@ const USER: &[Unit] = &[
     u("pulsar-whats-new.service", true),
     u("pulsar-shortcuts.service", true),
     u("pulsar-presence.service", true),
+    u("pulsar-discord-media.service", true),
 ];
 
 const RPI_USER: &[Unit] = &[

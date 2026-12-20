@@ -18,6 +18,7 @@ members = [
     "doc-portal-watch",
     "gl-nvidia",
     "pulsar-presence",
+    "pulsar-discord-media",
     "pulsar-agent-gate",
     "pulsar-mcp",
     "pulsar-login-css",

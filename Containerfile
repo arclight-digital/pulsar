@@ -55,7 +55,7 @@ COPY rust/ /src/rust/
 RUN cd /src/rust && \
     CARGO_HOME=/tmp/cargo timeout 1200 cargo test --offline --locked </dev/null && \
     CARGO_HOME=/tmp/cargo cargo build --offline --locked --release && \
-    for p in check-scx-btf steam-grants akmods-cert gl-nvidia steam-gpu-watch alive-timeout pulsar-esp-fallback doc-portal-watch pulsar-mcp flatpak-defaults gamemode-group pulsar-presence pulsar-agent-gate rpm-sbom pulsar-screen pulsar-shortcuts pulsar-install-disk pulsar-install-system pulsar-theme-data pulsar-theme pulsar-theme-picker pulsar-settings pulsar-welcome pulsar_whats_new pulsar-menu pulsar-agents pulsar-installer sign-file-oracle; do \
+    for p in check-scx-btf steam-grants akmods-cert gl-nvidia steam-gpu-watch alive-timeout pulsar-esp-fallback doc-portal-watch pulsar-mcp flatpak-defaults gamemode-group pulsar-presence pulsar-discord-media pulsar-agent-gate rpm-sbom pulsar-screen pulsar-shortcuts pulsar-install-disk pulsar-install-system pulsar-theme-data pulsar-theme pulsar-theme-picker pulsar-settings pulsar-welcome pulsar_whats_new pulsar-menu pulsar-agents pulsar-installer sign-file-oracle; do \
       install -D -m 0755 "target/release/${p}" "/out/usr/libexec/pulsar/${p}" || exit 1; \
     done && \
     install -D -m 0755 target/release/greenboot-graphical-target /out/usr/lib/greenboot/check/required.d/10-graphical-target && \
@@ -1062,6 +1062,15 @@ RUN --mount=type=bind,from=pulsar-build,source=/out/pulsar-build,target=/run/pul
 # decide who sees it. /usr/share/user-tmpfiles.d/pulsar-discord-ipc.conf
 # links the same socket where host programs look for it, and
 # steam-grants gives Steam's and Faugus's games the folder it lives in.
+#
+# pulsar-discord-media.service is --global alongside it: Discord's Linux
+# Electron binary omits HEVC decoding and only ships OpenH264 (8-bit 4:2:0) for
+# H.264, so HEVC captures (ShadowPlay, Steam Recording, OBS, iPhone) and
+# 10-bit/4:4:4 H.264 clips play audio into a black frame. This runs a loopback
+# proxy for cdn.discordapp.com and media.discordapp.net only, pinning a
+# per-user cert in Discord's discord-flags.conf (never touching the host CA
+# store) and failing open to DIRECT if stopped. Playable clips pass through;
+# unsupported ones transcode once via ffmpeg into an LRU-bounded cache.
 #
 # pulsar-update-auto.timer is a SYSTEM unit, because staging needs root. It
 # runs `pulsar update --background`: the same staging `sudo pulsar update`

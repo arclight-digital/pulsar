@@ -19,3 +19,4 @@ enable pulsar-welcome.service
 enable pulsar-whats-new.service
 enable pulsar-shortcuts.service
 enable pulsar-presence.service
+enable pulsar-discord-media.service
