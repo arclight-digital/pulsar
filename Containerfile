@@ -19,7 +19,7 @@ FROM quay.io/fedora-ostree-desktops/silverblue:${FEDORA_VERSION} AS pulsar-build
 COPY build/pulsar-build/ /src/pulsar-build/
 RUN dnf5 install -y cargo && \
     cd /src/pulsar-build && \
-    CARGO_HOME=/tmp/cargo cargo test --offline --locked && \
+    CARGO_HOME=/tmp/cargo RUST_TEST_THREADS=1 cargo test --offline --locked && \
     CARGO_HOME=/tmp/cargo cargo build --offline --locked --release && \
     install -D -m 0755 target/release/pulsar-build /out/pulsar-build
 
@@ -52,8 +52,10 @@ FROM ghcr.io/arclight-digital/pulsar-rust@sha256:eb14f8ee0d5d40aebf2ee36ec8e68c8
 COPY rust/ /src/rust/
 # A test that hangs fails the build in 20 minutes, with the output so far,
 # instead of holding the builder to its 2-hour limit with nothing in the log.
+# RUST_TEST_THREADS=1 avoids fork-vs-write ETXTBSY across tests that create
+# executable stand-in scripts and spawn commands in the same process.
 RUN cd /src/rust && \
-    CARGO_HOME=/tmp/cargo timeout 1200 cargo test --offline --locked </dev/null && \
+    CARGO_HOME=/tmp/cargo RUST_TEST_THREADS=1 timeout 1200 cargo test --offline --locked </dev/null && \
     CARGO_HOME=/tmp/cargo cargo build --offline --locked --release && \
     for p in check-scx-btf steam-grants akmods-cert gl-nvidia steam-gpu-watch alive-timeout pulsar-esp-fallback doc-portal-watch pulsar-mcp flatpak-defaults gamemode-group pulsar-presence pulsar-discord-media pulsar-agent-gate rpm-sbom pulsar-screen pulsar-shortcuts pulsar-install-disk pulsar-install-system pulsar-theme-data pulsar-theme pulsar-theme-picker pulsar-settings pulsar-welcome pulsar_whats_new pulsar-menu pulsar-agents pulsar-installer sign-file-oracle; do \
       install -D -m 0755 "target/release/${p}" "/out/usr/libexec/pulsar/${p}" || exit 1; \

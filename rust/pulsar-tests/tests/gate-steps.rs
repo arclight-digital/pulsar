@@ -1539,8 +1539,20 @@ fn check_every_check_in_order() {
     assert_eq!(lines[4], "xmllint --noout system_files/usr/share/x.xml");
     assert_eq!(lines[5], "release-programs ");
     assert_eq!(lines[6], "podman image exists example.invalid/toolchain@sha256:1");
-    assert!(lines[7].contains(&format!("-v {repo}/rust:/src:ro")) && lines[7].ends_with("timeout 1200 cargo test --offline --locked"), "{}", lines[7]);
-    assert!(lines[8].contains(&format!("-v {repo}/build/pulsar-build:/src:ro")) && lines[8].ends_with("cargo test --offline --locked"), "{}", lines[8]);
+    assert!(
+        lines[7].contains(&format!("-v {repo}/rust:/src:ro"))
+            && lines[7].contains("-e RUST_TEST_THREADS=1")
+            && lines[7].ends_with("timeout 1200 cargo test --offline --locked"),
+        "{}",
+        lines[7]
+    );
+    assert!(
+        lines[8].contains(&format!("-v {repo}/build/pulsar-build:/src:ro"))
+            && lines[8].contains("-e RUST_TEST_THREADS=1")
+            && lines[8].ends_with("cargo test --offline --locked"),
+        "{}",
+        lines[8]
+    );
     assert_eq!(lines[9], "rust-tests ");
     // then every test program, in the list's order, with a fresh home, the
     // suite's variables and the checkout, never its node cases
@@ -1550,17 +1562,18 @@ fn check_every_check_in_order() {
     for (i, p) in tests.iter().enumerate() {
         assert_eq!(lines[10 + i], format!("rust-test {p} --show-output --test-threads=1 --skip node:: HOME={home} PULSAR_RUST_BIN={rp} PULSAR_CLI={rp}/pulsar PULSAR_TESTS_REPO={repo} PULSAR_GATE_BIN=set"));
     }
-    assert!(lines[10 + n].starts_with("podman run --rm --ulimit core=0 --security-opt label=disable -v "), "{}", lines[10 + n]);
+    assert_eq!(lines[10 + n], "podman image exists registry.fedoraproject.org/fedora:45");
+    assert!(lines[11 + n].starts_with("podman run --rm --pull=never --ulimit core=0 --security-opt label=disable -v "), "{}", lines[11 + n]);
     // only the node tests' container gets the programs (for the CLI): the
     // driver check's ran on the host here
     assert_eq!(calls.matches("release-programs:ro").count(), 1, "{calls}");
-    assert!(calls.contains(&format!(":/opt/pulsar:ro -v {rt}:/opt/rust-tests:ro -v {rp}:/opt/release-programs:ro -e PULSAR_CLI=/opt/release-programs/pulsar registry.fedoraproject.org/fedora:45 bash -c \n    dnf5 install -y -q nodejs jq git python3 >/dev/null &&\n")), "{calls}");
+    assert!(calls.contains(&format!(":/opt/pulsar:ro -v {rt}:/opt/rust-tests:ro -v {rp}:/opt/release-programs:ro -e PULSAR_CLI=/opt/release-programs/pulsar registry.fedoraproject.org/fedora:45 bash -c \n    dnf5 install -y -q --setopt=install_weak_deps=False --setopt=timeout=30 nodejs jq git python3 >/dev/null &&\n")), "{calls}");
     // the honest-degrade checks ran this checkout's CLI
     assert!(calls.ends_with("pulsar --version\npulsar doctor --json\njq -e .checks | length > 0\npulsar doctor --json\njq -e all(.checks[]; .summary | length > 0)\npulsar report\njq -e .report.schema == 1 and (.units | type == \"object\")\npulsar manifest\n"), "{calls}");
-    assert!(lines[10 + n].ends_with(&format!(":/opt/pulsar:ro -v {rt}:/opt/rust-tests:ro registry.fedoraproject.org/fedora:45 bash -c ")), "{}", lines[10 + n]);
-    assert!(calls.contains("dnf5 install -y -q python3 pipewire wireplumber pipewire-utils >/dev/null &&\n    cd /opt/pulsar && rc=0 &&\n    for p in network-sinks; do\n      TMPDIR=/var/tmp PULSAR_TESTS_REPO=/opt/pulsar \"/opt/rust-tests/${p}\" --show-output --test-threads=1  || rc=1\n    done &&\n    exit \"${rc}\""), "{calls}");
+    assert!(lines[11 + n].ends_with(&format!(":/opt/pulsar:ro -v {rt}:/opt/rust-tests:ro registry.fedoraproject.org/fedora:45 bash -c ")), "{}", lines[11 + n]);
+    assert!(calls.contains("dnf5 install -y -q --setopt=install_weak_deps=False --setopt=timeout=30 python3 pipewire wireplumber pipewire-utils >/dev/null &&\n    cd /opt/pulsar && rc=0 &&\n    for p in network-sinks; do\n      TMPDIR=/var/tmp PULSAR_TESTS_REPO=/opt/pulsar \"/opt/rust-tests/${p}\" --show-output --test-threads=1  || rc=1\n    done &&\n    exit \"${rc}\""), "{calls}");
     let all = tests.join(" ");
-    assert!(calls.contains(&format!("dnf5 install -y -q nodejs jq git python3 >/dev/null &&\n    cd /opt/pulsar && rc=0 &&\n    for p in {all}; do\n      TMPDIR=/var/tmp PULSAR_TESTS_REPO=/opt/pulsar \"/opt/rust-tests/${{p}}\" --show-output --test-threads=1 node:: || rc=1\n")), "{calls}");
+    assert!(calls.contains(&format!("dnf5 install -y -q --setopt=install_weak_deps=False --setopt=timeout=30 nodejs jq git python3 >/dev/null &&\n    cd /opt/pulsar && rc=0 &&\n    for p in {all}; do\n      TMPDIR=/var/tmp PULSAR_TESTS_REPO=/opt/pulsar \"/opt/rust-tests/${{p}}\" --show-output --test-threads=1 node:: || rc=1\n")), "{calls}");
     assert!(calls.contains("jq -e .checks | length > 0\n") && calls.contains("jq -e .report.schema == 1 and (.units | type == \"object\")\n"), "{calls}");
     assert_eq!(t.read("python-script"), "import sys\nfor f in sys.argv[1:]:\n    compile(open(f, encoding=\"utf-8\").read(), f, \"exec\")\n");
     // the suite's fresh home is gone
@@ -1820,7 +1833,7 @@ fn check_the_driver_checks_container_gets_the_release_programs() {
     let calls = t.read("calls");
     let driver = calls.split("podman ").find(|c| c.contains("for p in driver-check;")).expect("ran");
     assert!(
-        driver.contains(&format!(":/opt/pulsar:ro -v {}:/opt/rust-tests:ro -v {}:/opt/release-programs:ro -e PULSAR_RUST_BIN=/opt/release-programs registry.fedoraproject.org/fedora:45 bash -c \n    dnf5 install -y -q python3 patch cpio >/dev/null &&\n", t.s("rt"), t.s("rp"))),
+        driver.contains(&format!(":/opt/pulsar:ro -v {}:/opt/rust-tests:ro -v {}:/opt/release-programs:ro -e PULSAR_RUST_BIN=/opt/release-programs registry.fedoraproject.org/fedora:45 bash -c \n    dnf5 install -y -q --setopt=install_weak_deps=False --setopt=timeout=30 python3 patch cpio >/dev/null &&\n", t.s("rt"), t.s("rp"))),
         "{driver}"
     );
     // and the node tests' (for the CLI), and no other container does
@@ -1836,7 +1849,7 @@ fn check_shellcheck_falls_back_to_container_when_missing_on_host_and_runs_shim_t
     assert!(out.contains("missing here: shellcheck; running it in a container"), "{out}");
     assert!(out.contains("\n==> generated shim shellcheck test, with shellcheck\ntest the_generated_shim_is_clean_posix_sh ... ok\n"), "{out}");
     let calls = t.read("calls");
-    assert!(calls.contains("dnf5 install -y -q ShellCheck >/dev/null && cd /opt/pulsar && shellcheck \"$@\""), "{calls}");
+    assert!(calls.contains("dnf5 install -y -q --setopt=install_weak_deps=False --setopt=timeout=30 ShellCheck >/dev/null && cd /opt/pulsar && shellcheck \"$@\""), "{calls}");
     assert!(calls.contains("the_generated_shim_is_clean_posix_sh"), "{calls}");
 
     // a skipped shim test in the container fails
@@ -1969,5 +1982,27 @@ fn check_mobile_verifies_flutter_version_pin_and_runs_analyze_and_test() {
     assert_eq!(
         t.read("mobile-calls"),
         "flutter pub get\ndart analyze --fatal-infos --fatal-warnings\n"
+    );
+
+    // Cold cache downloads with curl retries, extracts with --no-same-owner,
+    // and passes CI/BOT/safe.directory when invoking flutter and dart.
+    let cold = t.p("cold-cache");
+    let cold_s = cold.to_string_lossy().into_owned();
+    t.stub(
+        "curl",
+        "#!/bin/sh\necho \"curl $*\" >> \"$T/dl-calls\"\nout=\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = -o ]; then out=$2; shift 2; continue; fi\n  shift\ndone\nprintf 'fake-tarball' > \"$out\"\n",
+    );
+    t.stub(
+        "tar",
+        "#!/bin/sh\necho \"tar $*\" >> \"$T/dl-calls\"\ndir=\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = -C ]; then dir=$2; shift 2; continue; fi\n  shift\ndone\nmkdir -p \"$dir/bin/cache/dart-sdk/bin\"\nprintf '#!/bin/sh\\necho \"flutter $* CI=$CI BOT=$BOT SAFE=$GIT_CONFIG_KEY_0=$GIT_CONFIG_VALUE_0\" >> \"$T/cold-mobile\"\\n' > \"$dir/bin/flutter\"\nprintf '#!/bin/sh\\necho \"dart $*\" >> \"$T/cold-mobile\"\\n' > \"$dir/bin/cache/dart-sdk/bin/dart\"\nchmod 755 \"$dir/bin/flutter\" \"$dir/bin/cache/dart-sdk/bin/dart\"\n",
+    );
+    let (rc, out, err) = check(&t, &[("XDG_CACHE_HOME", &cold_s)]);
+    assert_eq!(rc, 0, "{out}{err}");
+    let dl = t.read("dl-calls");
+    assert!(dl.contains("curl -fsSL --retry 5 --retry-delay 5 -o "), "{dl}");
+    assert!(dl.contains("tar -xJ --no-same-owner --strip-components=1 -C "), "{dl}");
+    assert_eq!(
+        t.read("cold-mobile"),
+        "flutter pub get CI=true BOT=true SAFE=safe.directory=*\ndart analyze --fatal-infos --fatal-warnings\nflutter test --no-pub CI=true BOT=true SAFE=safe.directory=*\n"
     );
 }

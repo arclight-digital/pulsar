@@ -161,6 +161,23 @@ fn reports_are_written_one_space_a_level_with_their_keys_in_the_order_set() {
 
 // ------------------------------------------------------------ gate / run --
 
+/// A program file is written with no command of these tests starting: a
+/// command forked while the file is open for writing keeps it open until
+/// its exec, and running the file meanwhile is "Text file busy" (ETXTBSY).
+static PROGRAMS: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+fn program(path: &Path, body: &str) {
+    let _w = PROGRAMS.write().unwrap_or_else(|e| e.into_inner());
+    std::fs::write(path, body).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// What `start` gives, with no program file being written while it forks.
+fn starting<T>(start: impl FnOnce() -> T) -> T {
+    let _r = PROGRAMS.read().unwrap_or_else(|e| e.into_inner());
+    start()
+}
+
 /// A checkout with a Containerfile whose rust stage is `tc`, and a PATH
 /// folder holding only a stand-in podman: it logs its arguments, says
 /// `podman build` ran (BUILD_RC), and for `run` prints a blank-padded line
@@ -177,7 +194,7 @@ fn bench(name: &str, tc: &str) -> (PathBuf, PathBuf) {
     let bin = d.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let podman = bin.join("podman");
-    std::fs::write(
+    program(
         &podman,
         r#"#!/bin/sh
 printf '%s\n' "$*" >> "$STUB_LOG"
@@ -199,9 +216,7 @@ case " $NOOK " in *" $last "*) printf '{\n "checks": []\n}' > "$out/$last-report
 case " $ONE " in *" $last "*) printf '{\n "ok": 1\n}' > "$out/$last-report.json";; esac
 exit "${RUN_RC:-0}"
 "#,
-    )
-    .unwrap();
-    std::fs::set_permissions(&podman, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     (d, repo)
 }
 
@@ -211,11 +226,20 @@ fn gate(d: &Path, repo: &Path, env: &[(&str, &str)], args: &[&str]) -> Output {
     for (k, v) in env {
         c.env(k, v);
     }
-    c.output().unwrap()
+    starting(|| c.output().unwrap())
 }
 
 fn out(o: &Output) -> String {
     String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+fn diag(o: &Output) -> String {
+    format!(
+        "status={:?}\nstdout:\n{}\nstderr:\n{}",
+        o.status.code(),
+        String::from_utf8_lossy(&o.stdout),
+        String::from_utf8_lossy(&o.stderr)
+    )
 }
 
 const SCENARIOS: [&str; 6] = ["glass", "switchers", "overview-glass", "glass-picks", "leaks", "a11y"];
@@ -258,18 +282,18 @@ fn no_gate_report_is_a_fail_whatever_the_exit_status() {
 fn a_report_that_says_not_ok_or_is_missing_or_a_failed_run_fails_the_gate() {
     let (d, repo) = bench("bad", "FROM t AS rust");
     let o = gate(&d, &repo, &[("BAD", "leaks")], &[]);
-    assert!(out(&o).ends_with("ran a11y\nTHEME GATE FAIL\n"), "{}", out(&o));
-    assert_eq!(o.status.code(), Some(1));
+    assert!(out(&o).ends_with("ran a11y\nTHEME GATE FAIL\n"), "{}", diag(&o));
+    assert_eq!(o.status.code(), Some(1), "{}", diag(&o));
     let o = gate(&d, &repo, &[("BAD", "gate")], &[]);
-    assert!(out(&o).ends_with("THEME GATE FAIL\n"));
-    assert_eq!(o.status.code(), Some(1));
+    assert!(out(&o).ends_with("THEME GATE FAIL\n"), "{}", diag(&o));
+    assert_eq!(o.status.code(), Some(1), "{}", diag(&o));
     let o = gate(&d, &repo, &[("NOREPORT", "switchers")], &[]);
     let log = d.join("gate.log");
-    assert!(out(&o).contains(&format!("== switchers\nran switchers\nGATE FAIL: no switchers-report.json was written (the headless Shell died?); see {}\n== overview-glass", log.display())));
-    assert_eq!(o.status.code(), Some(1));
+    assert!(out(&o).contains(&format!("== switchers\nran switchers\nGATE FAIL: no switchers-report.json was written (the headless Shell died?); see {}\n== overview-glass", log.display())), "{}", diag(&o));
+    assert_eq!(o.status.code(), Some(1), "{}", diag(&o));
     let o = gate(&d, &repo, &[("RUN_RC", "1")], &[]);
-    assert!(out(&o).ends_with("THEME GATE FAIL\n"));
-    assert_eq!(o.status.code(), Some(1));
+    assert!(out(&o).ends_with("THEME GATE FAIL\n"), "{}", diag(&o));
+    assert_eq!(o.status.code(), Some(1), "{}", diag(&o));
 }
 
 #[test]
@@ -313,18 +337,20 @@ fn run_passes_the_scenario_on_and_gives_lockscreen_a_seats_folder() {
     let (d, repo) = bench("run", "FROM t AS rust");
     let o2 = tmp("run-out");
     let run = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_run"))
-            .args(args)
-            .current_dir(repo.join("tests"))
-            .env_clear()
-            .env("PATH", d.join("bin"))
-            .env("STUB_LOG", d.join("podman.log"))
-            .env("GATE_OUT", &o2)
-            .env("GATE_IMAGE", "localhost/g:2")
-            .env("SIZE", "800x600")
-            .env("RUN_RC", "4")
-            .output()
-            .unwrap()
+        starting(|| {
+            Command::new(env!("CARGO_BIN_EXE_run"))
+                .args(args)
+                .current_dir(repo.join("tests"))
+                .env_clear()
+                .env("PATH", d.join("bin"))
+                .env("STUB_LOG", d.join("podman.log"))
+                .env("GATE_OUT", &o2)
+                .env("GATE_IMAGE", "localhost/g:2")
+                .env("SIZE", "800x600")
+                .env("RUN_RC", "4")
+                .output()
+                .unwrap()
+        })
     };
     let o = run(&["lockscreen", "nord"]);
     assert_eq!(o.status.code(), Some(4));
@@ -361,17 +387,20 @@ fn an_empty_image_tag_or_out_folder_is_the_default() {
 fn systemd_run_drops_its_options_and_runs_the_command() {
     let d = tmp("sdrun");
     let stub = d.join("said");
-    std::fs::write(&stub, "#!/bin/sh\nprintf '%s|' \"$@\"\n").unwrap();
-    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let o = Command::new(env!("CARGO_BIN_EXE_systemd-run"))
-        .args(["--user", "--scope", "--unit=x", "--", "said", "-x", "ok"])
-        .env_clear()
-        .env("PATH", &d)
-        .output()
-        .unwrap();
-    assert_eq!(out(&o), "-x|ok|");
-    let o = Command::new(env!("CARGO_BIN_EXE_systemd-run")).args(["--user", "nonexistent-cmd"]).env_clear().env("PATH", &d).output().unwrap();
-    assert_eq!(o.status.code(), Some(127));
-    let o = Command::new(env!("CARGO_BIN_EXE_systemd-run")).args(["--user"]).env_clear().env("PATH", &d).output().unwrap();
-    assert_eq!(o.status.code(), Some(0));
+    program(&stub, "#!/bin/sh\nprintf '%s|' \"$@\"\n");
+    let o = starting(|| {
+        Command::new(env!("CARGO_BIN_EXE_systemd-run"))
+            .args(["--user", "--scope", "--unit=x", "--", "said", "-x", "ok"])
+            .env_clear()
+            .env("PATH", &d)
+            .output()
+            .unwrap()
+    });
+    assert_eq!(out(&o), "-x|ok|", "{}", diag(&o));
+    let o = starting(|| {
+        Command::new(env!("CARGO_BIN_EXE_systemd-run")).args(["--user", "nonexistent-cmd"]).env_clear().env("PATH", &d).output().unwrap()
+    });
+    assert_eq!(o.status.code(), Some(127), "{}", diag(&o));
+    let o = starting(|| Command::new(env!("CARGO_BIN_EXE_systemd-run")).args(["--user"]).env_clear().env("PATH", &d).output().unwrap());
+    assert_eq!(o.status.code(), Some(0), "{}", diag(&o));
 }

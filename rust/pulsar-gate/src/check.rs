@@ -360,6 +360,18 @@ fn record_checked_tree(repo: &str) {
     let _ = std::fs::write(stamp, format!("{tree}\n"));
 }
 
+/// Ensure a container image is present locally, pulling with retries when
+/// absent so transient registry errors do not fail a check or nightly.
+fn ensure_image(image: &str) -> R<()> {
+    let mut exists = proc::command(&["podman", "image", "exists", image]);
+    exists.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    if proc::output(NAME, &mut exists, None)?.code != 0 {
+        echo(&format!("pulling {image}"));
+        must(&["podman", "pull", "-q", "--retry", "5", "--retry-delay", "10s", image])?;
+    }
+    Ok(())
+}
+
 /// Rust tests run in the image's own Fedora, with the packages they need:
 /// each of `progs` from this checkout's build of rust/pulsar-tests (at
 /// /opt/rust-tests) with `args` after it (--show-output first, so a
@@ -368,14 +380,17 @@ fn record_checked_tree(repo: &str) {
 /// `extra`: podman options before the image (the release programs).
 fn in_fedora(packages: &str, progs: &[&str], args: &str, repo: &str, tests: &str, extra: &[String], failed: &str) -> R<String> {
     let fedora = fedora_version();
+    let image = format!("registry.fedoraproject.org/fedora:{fedora}");
+    ensure_image(&image)?;
     let progs = progs.join(" ");
     let script = format!(
-        "\n    dnf5 install -y -q {packages} >/dev/null &&\n    cd /opt/pulsar && rc=0 &&\n    for p in {progs}; do\n      TMPDIR=/var/tmp PULSAR_TESTS_REPO=/opt/pulsar \"/opt/rust-tests/${{p}}\" --show-output --test-threads=1 {args} || rc=1\n    done &&\n    exit \"${{rc}}\""
+        "\n    dnf5 install -y -q --setopt=install_weak_deps=False --setopt=timeout=30 {packages} >/dev/null &&\n    cd /opt/pulsar && rc=0 &&\n    for p in {progs}; do\n      TMPDIR=/var/tmp PULSAR_TESTS_REPO=/opt/pulsar \"/opt/rust-tests/${{p}}\" --show-output --test-threads=1 {args} || rc=1\n    done &&\n    exit \"${{rc}}\""
     );
     let mut a = strings(&[
         "podman",
         "run",
         "--rm",
+        "--pull=never",
         "--ulimit",
         "core=0",
         "--security-opt",
@@ -386,7 +401,7 @@ fn in_fedora(packages: &str, progs: &[&str], args: &str, repo: &str, tests: &str
         &format!("{tests}:/opt/rust-tests:ro"),
     ]);
     a.extend(extra.iter().cloned());
-    a.extend(strings(&[&format!("registry.fedoraproject.org/fedora:{fedora}"), "bash", "-c", &script]));
+    a.extend(strings(&[&image, "bash", "-c", &script]));
     let (c, out) = proc::merged(NAME, &a)?;
     let out = String::from_utf8_lossy(&out).trim_end_matches('\n').to_string();
     if c != 0 {
@@ -439,20 +454,23 @@ fn body(homes: &mut Vec<String>) -> R<i32> {
     } else {
         echo("missing here: shellcheck; running it in a container");
         let fedora = fedora_version();
+        let image = format!("registry.fedoraproject.org/fedora:{fedora}");
+        ensure_image(&image)?;
         let mut a = strings(&[
             "podman",
             "run",
             "--rm",
+            "--pull=never",
             "--ulimit",
             "core=0",
             "--security-opt",
             "label=disable",
             "-v",
             &format!("{repo}:/opt/pulsar:ro"),
-            &format!("registry.fedoraproject.org/fedora:{fedora}"),
+            &image,
             "bash",
             "-c",
-            "dnf5 install -y -q ShellCheck >/dev/null && cd /opt/pulsar && shellcheck \"$@\" && shellcheck -s bash system_files/etc/profile.d/pulsar-agents.sh",
+            "dnf5 install -y -q --setopt=install_weak_deps=False --setopt=timeout=30 ShellCheck >/dev/null && cd /opt/pulsar && shellcheck \"$@\" && shellcheck -s bash system_files/etc/profile.d/pulsar-agents.sh",
             "shellcheck",
         ]);
         a.extend(shells.iter().cloned());
@@ -595,12 +613,7 @@ fn body(homes: &mut Vec<String>) -> R<i32> {
         if which::which("podman").is_err() {
             return fail("FAIL: workspace cargo test needs podman");
         }
-        let mut exists = proc::command(&["podman", "image", "exists", &toolchain]);
-        exists.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        if proc::output(NAME, &mut exists, None)?.code != 0 {
-            echo(&format!("pulling {toolchain}"));
-            must(&["podman", "pull", "-q", "--retry", "5", "--retry-delay", "10s", &toolchain])?;
-        }
+        ensure_image(&toolchain)?;
         let cargo_target = format!("{repo}/rust/target/check-cargo");
         std::fs::create_dir_all(&cargo_target).map_err(|e| crate::io_fail(NAME, &cargo_target, &e))?;
         let mut c = proc::command(&[
@@ -622,6 +635,8 @@ fn body(homes: &mut Vec<String>) -> R<i32> {
             "CARGO_HOME=/tmp/cargo",
             "-e",
             "CARGO_TARGET_DIR=/target",
+            "-e",
+            "RUST_TEST_THREADS=1",
             "-w",
             "/src",
             &toolchain,
@@ -658,6 +673,8 @@ fn body(homes: &mut Vec<String>) -> R<i32> {
                 "CARGO_HOME=/tmp/cargo",
                 "-e",
                 "CARGO_TARGET_DIR=/target",
+                "-e",
+                "RUST_TEST_THREADS=1",
                 "-w",
                 "/src",
                 &toolchain,
@@ -882,11 +899,14 @@ fn body(homes: &mut Vec<String>) -> R<i32> {
     if !has_shellcheck {
         say("generated shim shellcheck test, with shellcheck");
         let fedora = fedora_version();
+        let image = format!("registry.fedoraproject.org/fedora:{fedora}");
+        ensure_image(&image)?;
         let script = "\n    dnf5 install -y -q --setopt=install_weak_deps=False --setopt=timeout=30 ShellCheck jq git-core util-linux >/dev/null &&\n    home=$(mktemp -d -p /var/tmp) && chown 65534:65534 \"$home\" &&\n    cd /opt/pulsar && setpriv --reuid=65534 --regid=65534 --clear-groups env HOME=\"$home\" TMPDIR=\"$home\" PULSAR_CLI=/opt/release-programs/pulsar PULSAR_TESTS_REPO=/opt/pulsar /opt/rust-tests/pulsar --show-output --test-threads=1 the_generated_shim_is_clean_posix_sh";
         let a = strings(&[
             "podman",
             "run",
             "--rm",
+            "--pull=never",
             "--ulimit",
             "core=0",
             "--security-opt",
@@ -897,7 +917,7 @@ fn body(homes: &mut Vec<String>) -> R<i32> {
             &format!("{tests}:/opt/rust-tests:ro"),
             "-v",
             &format!("{rust_bin}:/opt/release-programs:ro"),
-            &format!("registry.fedoraproject.org/fedora:{fedora}"),
+            &image,
             "bash",
             "-c",
             script,
@@ -1000,22 +1020,38 @@ fn check_mobile(repo: &str) -> R<()> {
             warn(&format!("FAIL: cannot create {}: {e}", cache_root.display()));
             Fail::Code(1)
         })?;
-        let tmp_dir = cache_root.join(format!("{ver}.tmp.{}", std::process::id()));
+        let pid = std::process::id();
+        let tmp_tar = cache_root.join(format!("{ver}.tar.xz.{pid}"));
+        let tmp_dir = cache_root.join(format!("{ver}.tmp.{pid}"));
+        let _ = std::fs::remove_file(&tmp_tar);
         let _ = std::fs::remove_dir_all(&tmp_dir);
         std::fs::create_dir_all(&tmp_dir).map_err(|e| {
             warn(&format!("FAIL: cannot create {}: {e}", tmp_dir.display()));
             Fail::Code(1)
         })?;
         let url = format!("https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_{ver}-stable.tar.xz");
-        let cmd = format!(
-            "curl -fsSL {} | tar -xJ --strip-components=1 -C {}",
-            shell_quote(&url),
-            shell_quote(&tmp_dir.to_string_lossy())
-        );
-        let rc = proc::call(NAME, &["bash", "-o", "pipefail", "-c", &cmd])?;
+        let tmp_tar_s = tmp_tar.to_string_lossy().into_owned();
+        let tmp_dir_s = tmp_dir.to_string_lossy().into_owned();
+        // Download to a file first so curl retries never corrupt tar's stdin,
+        // and extract with --no-same-owner so root builders do not leave
+        // non-root UIDs that trip git's safe.directory check inside flutter.
+        let rc = proc::call(
+            NAME,
+            &["curl", "-fsSL", "--retry", "5", "--retry-delay", "5", "-o", &tmp_tar_s, &url],
+        )?;
         if rc != 0 {
+            let _ = std::fs::remove_file(&tmp_tar);
             let _ = std::fs::remove_dir_all(&tmp_dir);
             return fail(&format!("FAIL: failed to download Flutter {ver} SDK from {url}"));
+        }
+        let rc = proc::call(
+            NAME,
+            &["tar", "-xJ", "--no-same-owner", "--strip-components=1", "-C", &tmp_dir_s, "-f", &tmp_tar_s],
+        )?;
+        let _ = std::fs::remove_file(&tmp_tar);
+        if rc != 0 {
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            return fail(&format!("FAIL: failed to extract Flutter {ver} SDK from {url}"));
         }
         let _ = std::fs::remove_dir_all(&sdk_dir);
         std::fs::rename(&tmp_dir, &sdk_dir).map_err(|e| {
@@ -1032,6 +1068,11 @@ fn check_mobile(repo: &str) -> R<()> {
             .current_dir(&mobile_dir)
             .env("PUB_CACHE", &pub_cache)
             .env("FLUTTER_SUPPRESS_ANALYTICS", "true")
+            .env("CI", "true")
+            .env("BOT", "true")
+            .env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", "safe.directory")
+            .env("GIT_CONFIG_VALUE_0", "*")
             .stdin(Stdio::null());
         let status = c.status().map_err(|e| {
             warn(&format!("FAIL: failed to run {}: {e}", bin.display()));
@@ -1047,10 +1088,6 @@ fn check_mobile(repo: &str) -> R<()> {
     run_mobile(&dart_bin, &["analyze", "--fatal-infos", "--fatal-warnings"])?;
     run_mobile(&flutter_bin, &["test", "--no-pub"])?;
     Ok(())
-}
-
-fn shell_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
 }
 
 /// A command's status and its output less trailing newlines (its errors go
