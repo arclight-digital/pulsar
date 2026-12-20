@@ -5,7 +5,7 @@ use pulsar_discord_media::media::{
     cache_key, decide_plan, is_video_candidate, prune_cache_dir, FfprobeFormat, FfprobeOutput,
     FfprobeStream, MediaConfig, TranscodePlan,
 };
-use pulsar_discord_media::proxy::{parse_byte_range, render_pac, ByteRange};
+use pulsar_discord_media::proxy::{build_upstream_agent, parse_byte_range, render_pac, ByteRange};
 use pulsar_discord_media::tls::LocalIdentity;
 use pulsar_discord_media::{start, ServiceConfig};
 use sha2::{Digest, Sha256};
@@ -47,6 +47,23 @@ fn stream(
         width: w,
         height: h,
     }
+}
+
+#[test]
+fn upstream_agent_uses_native_tls_without_panicking_on_https() {
+    // Regression: ureq 3 defaults to Rustls even when compiled with native-tls
+    // only, panicking on the first https:// request unless NativeTls is set.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let accept_handle = std::thread::spawn(move || {
+        // Close immediately after accepting so TLS fails with an I/O error
+        // rather than a Rustls panic.
+        let _ = listener.accept();
+    });
+    let agent = build_upstream_agent();
+    let res = agent.get(&format!("https://127.0.0.1:{port}/")).call();
+    assert!(res.is_err());
+    let _ = accept_handle.join();
 }
 
 #[test]
