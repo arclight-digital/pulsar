@@ -1,12 +1,13 @@
 # image-builder's bootc-generic-iso: the ISO's label and the live kernel's
-# command line. The squashfs isn't SELinux-labeled, hence enforcing=0.
+# shared root arguments. The squashfs isn't SELinux-labeled, hence enforcing=0.
+# quiet and rhgb are set on the normal entries below instead of kernel_args so
+# basic graphics mode prints boot messages directly instead of hiding behind a
+# spinner.
 label: "PULSAR-INSTALL"
 kernel_args:
   - "root=live:CDLABEL=PULSAR-INSTALL"
   - "rd.live.image"
   - "enforcing=0"
-  - "quiet"
-  - "rhgb"
 grub2:
   timeout: 3
   # The boot menu, in place of image-builder's own. Its entries are named
@@ -17,14 +18,18 @@ grub2:
   # filled in by osbuild's grub2.iso stages.
   entries:
     - name: "Install Pulsar"
-      linux: "${kernelpath} ${root}"
+      linux: "${kernelpath} ${root} quiet rhgb"
       initrd: "${initrdpath}"
     # TODO(copy): rd.live.check needs an MD5 implanted in the ISO. image-builder's contract
     # lists implantisomd5 (Containerfile.installer), but nothing here shows a built ISO has
     # one, and no test boots this entry. Confirm with checkisomd5 on a published ISO.
     - name: "Check this media for errors, then install Pulsar"
-      linux: "${kernelpath} ${root} rd.live.check"
+      linux: "${kernelpath} ${root} rd.live.check quiet rhgb"
       initrd: "${initrdpath}"
+    # Safe fallback for GPUs whose modesetting or NVIDIA open-module probe hangs
+    # boot: disables Plymouth and KMS (simpledrm fallback), shows live console
+    # output, and prevents nouveau and nvidia-open modules from loading in the
+    # live session. Installed systems keep their normal boot configuration.
     - name: "Install Pulsar in basic graphics mode"
-      linux: "${kernelpath} ${root} nomodeset"
+      linux: "${kernelpath} ${root} nomodeset plymouth.enable=0 module_blacklist=nouveau,nvidia,nvidia_drm,nvidia_modeset,nvidia_uvm"
       initrd: "${initrdpath}"

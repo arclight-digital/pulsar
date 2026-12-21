@@ -156,8 +156,12 @@ impl Env {
         assert!(self.wait_for(|e| e.tool("pw-cli", &["info", "0"]).0), "timed out waiting for: pw-cli info 0");
         self.wp = Some(self.daemon("wireplumber", "wireplumber.log", Some("2,s-pulsar-network-sinks:5")));
         assert!(
-            self.wait_for(|e| e.tool("pw-metadata", &["-n", "default", "0"]).0),
-            "timed out waiting for: pw-metadata -n default 0"
+            self.wait_for(|e| {
+                let (ok, out) = e.tool("pw-metadata", &["-n", "default", "0"]);
+                ok && out.contains("Found \"default\" metadata")
+            }),
+            "timed out waiting for: pw-metadata -n default 0\nwireplumber:\n{}",
+            self.wp_log()
         );
         // asserted, not trusted: the switches above took
         let objects = self.tool("pw-dump", &[]).1;
@@ -210,10 +214,13 @@ impl Env {
     /// metadata key written after the change is seen only once the first is.
     fn settled(&self) {
         let mark = format!("pulsar.test.{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos() % 32768).unwrap_or(0));
-        let _ = self.tool("pw-metadata", &["-n", "default", "0", &mark, "1"]);
         assert!(
-            self.wait_for(|e| e.tool("pw-metadata", &["-n", "default", "0", &mark]).1.contains("value")),
-            "timed out waiting for: {mark}"
+            self.wait_for(|e| {
+                let _ = e.tool("pw-metadata", &["-n", "default", "0", &mark, "1"]);
+                e.tool("pw-metadata", &["-n", "default", "0", &mark]).1.contains("value")
+            }),
+            "timed out waiting for: {mark}\nwireplumber:\n{}",
+            self.wp_log()
         );
         std::thread::sleep(Duration::from_millis(500));
     }

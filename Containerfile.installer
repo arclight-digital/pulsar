@@ -76,7 +76,7 @@ RUN systemctl disable bootloader-update.service greenboot-healthcheck.service \
       pulsar-gpu-fault-watch.service pulsar-doc-portal-watch.timer pulsar-whats-new.service pulsar-presence.service pulsar-discord-media.service && \
     systemctl disable pulsar-steam-grants.service pulsar-gamemode-group.service && \
     for u in pulsar-gl-nvidia.service pulsar-gl-nvidia.path pulsar-akmods-cert.service pulsar-gpu-containers.service \
-      nvidia-cdi-refresh.service nvidia-cdi-refresh.path; do \
+      nvidia-cdi-refresh.service nvidia-cdi-refresh.path nvidia-powerd.service; do \
       if [ -e "/usr/lib/systemd/system/$u" ]; then systemctl disable "$u" || exit 1; fi; \
     done && \
     systemctl enable var-tmp.mount && \

@@ -334,6 +334,17 @@ fn the_iso_s_boot_menu_is_pulsar_s_no_fedora_version_nothing_it_can_t_do_each_en
     // every entry boots the live kernel with the live arguments, plus its own
     assert_eq!(yaml.lines().filter(|l| l.starts_with("      linux: \"${kernelpath} ${root}")).count(), 3);
     assert_eq!(yaml.lines().filter(|l| *l == "      initrd: \"${initrdpath}\"").count(), 3);
+    // quiet and rhgb belong on the normal entries, never in shared kernel_args,
+    // so basic graphics mode shows live boot output and blocks GPU module probes
+    assert!(!has_line(&yaml, "  - \"quiet\"") && !has_line(&yaml, "  - \"rhgb\""), "{yaml}");
+    assert!(has_line(&yaml, "      linux: \"${kernelpath} ${root} quiet rhgb\""), "{yaml}");
+    assert!(
+        has_line(
+            &yaml,
+            "      linux: \"${kernelpath} ${root} nomodeset plymouth.enable=0 module_blacklist=nouveau,nvidia,nvidia_drm,nvidia_modeset,nvidia_uvm\""
+        ),
+        "{yaml}"
+    );
 }
 
 // live_shell_check VERSION: Containerfile.installer's check of the live
