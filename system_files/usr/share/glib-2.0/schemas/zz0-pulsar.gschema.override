@@ -11,8 +11,8 @@
 # desktop, so terminal text and UI text agree.
 #
 # Isophase Sans is Arclight's own typeface (assets/fonts/Isophase_Sans), the
-# interface font since its 1.000. Host Grotesk, which it replaced, stays in
-# the image for one release.
+# interface font since its 1.000. It replaced Host Grotesk, which is no longer
+# in the image.
 #
 # Documents get Nimbus Sans rather than the brand face. Isophase Sans is the
 # interface and the chrome; a document set in the same face as the menu bar

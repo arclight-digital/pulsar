@@ -146,7 +146,7 @@ fn fonts() -> StepResult {
         println!("{}", rejected.join("\n"));
         return Err("fontconfig rejects Pulsar's font config".into());
     }
-    for face in ["Isophase Sans", "Host Grotesk", "JetBrains Mono", "Nimbus Sans"] {
+    for face in ["Isophase Sans", "JetBrains Mono", "Nimbus Sans"] {
         let got = fc_match(face);
         if got != face {
             return Err(format!("font '{face}' does not resolve; fontconfig substitutes '{got}'. Every font key in zz0-pulsar.gschema.override would silently render in the wrong face"));
@@ -161,7 +161,7 @@ fn fonts() -> StepResult {
     if !fc_match("sans-serif:lang=ja").lines().any(|l| l.starts_with("Noto")) {
         return Err("non-Latin sans-serif fallback no longer reaches Noto; 52-pulsar.conf has pinned a Latin-only face ahead of the CJK chain".into());
     }
-    println!("fonts: Isophase Sans / Host Grotesk / JetBrains Mono / Nimbus Sans resolve; generics bound; non-Latin fallback intact");
+    println!("fonts: Isophase Sans / JetBrains Mono / Nimbus Sans resolve; generics bound; non-Latin fallback intact");
     Ok(())
 }
 

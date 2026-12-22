@@ -82,14 +82,15 @@ enum PulsarHaptics {
 
 // MARK: - Fonts
 
-/// Host Grotesk and JetBrains Mono, the brand's typefaces (assets/fonts),
+/// Isophase Sans and JetBrains Mono, the brand's typefaces (assets/fonts),
 /// registered from the bundle at launch.
 enum PulsarFonts {
     static let mono = "JetBrains Mono"
-    static let display = "Host Grotesk"
+    /// The variable font names its family "Isophase Sans Variable".
+    static let display = "Isophase Sans Variable"
 
     static func register() {
-        for name in ["JetBrainsMono-VariableFont_wght", "HostGrotesk-VariableFont_wght"] {
+        for name in ["JetBrainsMono-VariableFont_wght", "IsophaseSans-VF"] {
             guard let url = Bundle.main.url(forResource: name, withExtension: "ttf") else { continue }
             CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
         }

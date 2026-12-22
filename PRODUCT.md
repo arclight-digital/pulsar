@@ -158,9 +158,8 @@ beside the ISOs and committed as `keys/cosign.pub`.
   GDM logo, Plymouth watermark and app icon, drawn for the OS. All brand art
   is authored; nothing is recolored into a variant.
 - Wordmark: PULSAR, Isophase Sans, uppercase. The lockups set it in
-  SemiBold (weight 600), 0.24em tracking, as outlines. Live text on the
-  site and the share card still uses Host Grotesk Bold until the site moves
-  to Isophase Sans.
+  SemiBold (weight 600), 0.24em tracking, as outlines; as live text it is
+  Isophase Sans SemiBold.
 - Tagline: "Your lighthouse in the sky." (the pulsar-as-cosmic-lighthouse
   metaphor, made personal; replaced "Lighthouses don't drift", which needed
   a decoder ring, which replaced "Fedora with a pulse", retired). Footer
@@ -170,8 +169,7 @@ beside the ISOs and committed as `keys/cosign.pub`.
 - Palette: ink #0B0E1A, deep #241F3D, cyan #3ECBFF, periwinkle #8FA8FF,
   violet #4B3FD4, star #E9EDF7. Fonts: Isophase Sans (UI and wordmark),
   Arclight's own typeface, and JetBrains Mono (code), both OFL (the license
-  file must travel with any font redistribution). Host Grotesk, the UI font
-  before Isophase Sans 1.000, stays in the image for one release. Nimbus Sans (documents) is not redistributed by this repo;
+  file must travel with any font redistribution). Nimbus Sans (documents) is not redistributed by this repo;
   it comes from urw-base35-nimbus-sans-fonts, installed by the Containerfile.
   Isophase Sans and JetBrains Mono are also bound to the generic `sans-serif`
   and `monospace` aliases in fontconfig, so apps that never read the GNOME

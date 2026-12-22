@@ -37,7 +37,7 @@ implemented yet.
     Changes, and Inbox toggles on tablets, and a compact bar on phones).
   - Supports an optional per-session integrated bottom shell split (`Ctrl+\``)
     backed by a 4-entry shell pool.
-  - Uses Pulsar's 16 ANSI colors and bundled Host Grotesk and JetBrains Mono.
+  - Uses Pulsar's 16 ANSI colors and bundled Isophase Sans and JetBrains Mono.
   - Sets `deleteDetection: true` so Gboard backspace deletes characters.
   - **Accessory bar:** Leading prompt composer (long-press Send to paste
     without Enter) and `esc`; scrollable `ctrl`, `alt` (or `⌥` on iOS), `tab`,

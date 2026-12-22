@@ -652,7 +652,7 @@ void main() {
     final titleFinder = find.text('Pulsar Agents');
     expect(titleFinder, findsOneWidget);
     // Compact 32dp header buttons inside the 304dp sidebar leave >= 150dp for
-    // the title (Host Grotesk 17px bold needs ~112dp).
+    // the title (Isophase Sans 17px bold needs about 114dp).
     expect(tester.getSize(titleFinder).width, greaterThanOrEqualTo(150));
 
     state.dispose();

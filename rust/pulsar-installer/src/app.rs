@@ -47,10 +47,6 @@ pub const CSS: &str = r#"
     .in-mark { opacity: 0; transform: translateY(14px) scale(0.96);
                transition: opacity 700ms ease-out, transform 900ms cubic-bezier(0.16, 1, 0.3, 1); }
     .in-mark.in { opacity: 1; transform: none; }
-    /* Host Grotesk's contextual alternates make the X in a model number
-       (HFS001TEJ9X115N) a multiplication sign. Isophase Sans's don't; this
-       stays while Host Grotesk is still in the image as the fallback. */
-    window { font-feature-settings: "calt" 0; }
     @media (prefers-reduced-motion: reduce) {
         .in-mark { transform: none; transition: none; }
     }

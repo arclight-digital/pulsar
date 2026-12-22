@@ -46,7 +46,7 @@
 - **Reduced motion:** under `prefers-reduced-motion: reduce` the pulse is off inside the SVG. The site's spin handler must check the same setting.
 
 ## Fonts
-Isophase Sans, Host Grotesk and JetBrains Mono are in `assets/fonts/` (`../fonts/`) under the OFL. Isophase Sans is the interface font; Host Grotesk, which it replaced, stays for one release.
+Isophase Sans and JetBrains Mono are in `assets/fonts/` (`../fonts/`) under the OFL.
 
 ## App icons (`apps/`)
 

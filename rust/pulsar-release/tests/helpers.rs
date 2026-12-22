@@ -958,7 +958,6 @@ fn sy() -> Sb {
     }
     for (d, faces) in [
         ("Isophase_Sans", &["IsophaseSans-Bold.ttf", "IsophaseSans-Italic.ttf", "IsophaseSans-Regular.ttf"][..]),
-        ("Host_Grotesk", &["HostGrotesk-Bold.ttf", "HostGrotesk-Regular.ttf"][..]),
         ("JetBrains_Mono", &["JetBrainsMono-Regular.ttf"][..]),
     ] {
         let st = sb.tree.join(format!("assets/fonts/{d}/static"));
@@ -975,7 +974,7 @@ fn sy() -> Sb {
         "magick",
         "case \"$1\" in\n  -list) echo \"     SVG  SVG  rw+   Scalable Vector Graphics (${RENDERER:-RSVG 2.58.0})\" ;;\n  identify) printf 320x88 ;;\n  *) echo \"$*\" > \"${@: -1}\" ;;\nesac\n",
     );
-    sb.ans("fc-scan", "printf '  JetBrains Mono\\n  Isophase Sans\\n  Host Grotesk\\n  Isophase Sans\\n  Host Grotesk\\n'\n");
+    sb.ans("fc-scan", "printf '  JetBrains Mono\\n  Isophase Sans\\n  Isophase Sans\\n'\n");
     sb
 }
 
@@ -992,9 +991,8 @@ fn sync_branding_derives_every_cut_and_installs_the_supplied_ones() {
     assert!(o.out.contains(&format!("GDM login                 <- in-os/pulsar-gdm-logo.png\n  {sd}/pulsar/pulsar-gdm-logo.png (320x88, as supplied)\n")));
     assert!(o.out.contains(&format!("  {sd}/pixmaps/fedora_whitelogo_med.png (279x80)\n")));
     assert!(o.out.contains(&format!("  {sd}/fonts/pulsar/isophase-sans/ (3 faces + OFL)\n")));
-    assert!(o.out.contains(&format!("  {sd}/fonts/pulsar/host-grotesk/ (2 faces + OFL)\n")));
-    assert!(o.out.ends_with("family names in use (must match zz0-pulsar.gschema.override):\n  Host Grotesk\n  Isophase Sans\n  JetBrains Mono\n"), "{}", o.out);
-    for f in ["pulsar/pulsar-gdm-logo.png", "pulsar/brand/pulsar-mark.svg", "fonts/pulsar/isophase-sans/OFL.txt", "fonts/pulsar/isophase-sans/IsophaseSans-Italic.ttf", "fonts/pulsar/host-grotesk/OFL.txt", "fonts/pulsar/jetbrains-mono/JetBrainsMono-Regular.ttf"] {
+    assert!(o.out.ends_with("family names in use (must match zz0-pulsar.gschema.override):\n  Isophase Sans\n  JetBrains Mono\n"), "{}", o.out);
+    for f in ["pulsar/pulsar-gdm-logo.png", "pulsar/brand/pulsar-mark.svg", "fonts/pulsar/isophase-sans/OFL.txt", "fonts/pulsar/isophase-sans/IsophaseSans-Italic.ttf", "fonts/pulsar/jetbrains-mono/JetBrainsMono-Regular.ttf"] {
         assert_eq!(mode(&s.join(f)), 0o644, "{f}");
     }
     let c = sb.calls();

@@ -26,8 +26,8 @@ This license covers the Containerfiles, scripts, and configuration in this
 repository. It does not cover the packages the images are built from, which
 carry their own licenses:
 
-  Isophase Sans, Host Grotesk,   SIL Open Font License 1.1 (OFL.txt ships
-  JetBrains Mono                 alongside each family in the image)
+  Isophase Sans, JetBrains Mono  SIL Open Font License 1.1 (OFL.txt ships
+                                 alongside each family in the image)
   nvidia-open kernel module      MIT / GPLv2 dual-licensed
   NVIDIA userspace driver        proprietary, redistributed per NVIDIA's
                                  license as packaged by RPM Fusion

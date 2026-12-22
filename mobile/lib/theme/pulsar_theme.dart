@@ -141,7 +141,7 @@ class PulsarColors {
 }
 
 abstract final class PulsarFonts {
-  static const display = 'Host Grotesk';
+  static const display = 'Isophase Sans';
   static const mono = 'JetBrains Mono';
 
   static TextStyle displayStyle({

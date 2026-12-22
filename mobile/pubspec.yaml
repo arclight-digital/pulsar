@@ -32,9 +32,9 @@ flutter:
   assets:
     - assets/images/AgentsGlyph.svg
   fonts:
-    - family: Host Grotesk
+    - family: Isophase Sans
       fonts:
-        - asset: assets/fonts/HostGrotesk-VariableFont_wght.ttf
+        - asset: assets/fonts/IsophaseSans-VF.ttf
     - family: JetBrains Mono
       fonts:
         - asset: assets/fonts/JetBrainsMono-VariableFont_wght.ttf

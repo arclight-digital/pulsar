@@ -92,7 +92,7 @@ machine (`pulsar agent messages`).
 
 Colors come from the Pulsar desktop theme
 (`system_files/usr/share/pulsar/themes/pulsar/theme.toml`), and the terminal
-uses that theme's 16 ANSI colors. Text uses Host Grotesk and JetBrains Mono
+uses that theme's 16 ANSI colors. Text uses Isophase Sans and JetBrains Mono
 from `assets/fonts`. On iOS 26 and later, chips, buttons, and message cards use
 Liquid Glass; earlier versions get a translucent material.
 
