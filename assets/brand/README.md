@@ -1,7 +1,7 @@
 # Pulsar logo, v2
 
 ## Rationale
-- **Kept:** the core-and-satellite idea, the palette and Host Grotesk.
+- **Kept:** the core-and-satellite idea and the palette.
 - **Refined:**
   - The trail now swells into the satellite, so satellite and trail read as one moving body. It sweeps 225°, with the satellite at 45°, and tapers to a soft point, with no hairline and no stray dot.
   - The trail is heavier and the core and satellite are larger, matching Adwaita's icon weight more closely.
@@ -11,7 +11,7 @@
 - **Glow:** about half the previous glow; the mark is lit from inside, not fogged.
 - **One silhouette at every size:** the small mark and the favicon keep the exact outline of the large mark. Only thickness changes: the trail is heavier and the dots slightly bigger as the size drops, and the glow is dropped at 16 px.
 - **Tile:** a deep navy glow with a subtle galaxy band of faint haze and fine stars behind the mark. Below 56 px the favicons and small tile keep the navy without stars, which would just be noise.
-- **Wordmark:** PULSAR in Host Grotesk at weight 650, tracked 0.24em. The letters are converted to outlines, so no font is needed.
+- **Wordmark:** PULSAR in Isophase Sans SemiBold (weight 600), tracked 0.24em. The letters are converted to outlines, so no font is needed. Until 2026-12-21 it was Host Grotesk at weight 650; the lockups were regenerated from the Isophase Sans repo with `tools/wordmark.py`, which keeps each mark and replaces the letters at the same cap height and baseline. The mark, favicons, tiles and animated SVGs have no letters and did not change. The lockup SVGs no longer carry embedded content credentials.
 
 ## Spacing
 - The unit **x** is the core's diameter.
