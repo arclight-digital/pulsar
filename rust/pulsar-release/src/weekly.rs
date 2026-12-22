@@ -47,6 +47,12 @@ fn preflight(channel: &str, explicit: bool) -> R<bool> {
             bad = true;
         }
     } else if !url.is_empty() && readable_nonempty(&token_file) {
+        // The ISO builder holds a blob-scoped token, which signd refuses on
+        // GET /cert (module scope). An authenticated empty-body POST to
+        // /sign-blob checks reachability, TLS, blob-scope authorization, and
+        // that artifact signing is enabled without signing anything: signd
+        // authorizes first (401), checks cosignKey (503), then rejects an
+        // empty body (400).
         let ca = run::var("PULSAR_SIGNER_CA_FILE");
         let work_tmp = run::temp_dir("pulsar-weekly-")?;
         let auth = work_tmp.join("auth-header");
@@ -57,22 +63,29 @@ fn preflight(channel: &str, explicit: bool) -> R<bool> {
                 run::say(&format!("cannot write {}: {e}", auth.display()));
                 Exit(1)
             })?;
-        let mut cert = run::cmd("curl");
-        cert.args(["-fsS", "--max-time", "20"]);
+        let mut probe = run::cmd("curl");
+        probe.args(["-sS", "--max-time", "20", "-X", "POST", "--data-binary", ""]);
         if std::fs::metadata(&ca).is_ok_and(|m| m.is_file() && m.len() > 0) {
-            cert.args(["--cacert", &ca]);
+            probe.args(["--cacert", &ca]);
         }
-        cert.args(["-o", "/dev/null", "-H"])
+        probe
+            .args(["-o", "/dev/null", "-w", "%{http_code}", "-H", "X-Pulsar-Name: preflight", "-H"])
             .arg(format!("@{}", auth.to_string_lossy()))
-            .arg(format!("{}/cert", url.strip_suffix('/').unwrap_or(&url)))
+            .arg(format!("{}/sign-blob", url.strip_suffix('/').unwrap_or(&url)))
             .stderr(Stdio::null());
-        let ok = run::status(&mut cert) == 0;
+        let (rc, code) = run::stdout(&mut probe);
         let _ = std::fs::remove_file(&auth);
-        if ok {
+        let _ = std::fs::remove_dir(&work_tmp);
+        if rc == 0 && code.trim() == "400" {
             run::line(&format!("signer: answers at {url}"))?;
         } else {
+            let detail = if rc != 0 {
+                format!("curl exit {rc}")
+            } else {
+                format!("HTTP {}", code.trim())
+            };
             run::say(&format!(
-                "FATAL: the signer at {url} did not answer /cert with this token (address, TLS certificate or token); \
+                "FATAL: the signer at {url} did not accept this token on /sign-blob ({detail}; check address, TLS certificate, token scope, or artifact signing config); \
                  signing would fail after building the ISO"
             ));
             bad = true;

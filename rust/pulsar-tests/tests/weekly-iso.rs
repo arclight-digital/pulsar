@@ -251,8 +251,24 @@ fn the_weekly_lets_the_installer_build_go_permissive_on_its_throwaway_builder() 
 fn weekly_preflight_catches_bad_r2_and_bad_signer_before_building() {
     let Some(mut s) = setup() else { return };
     let tok = s.t.p("signer.tok");
+    let curl_log = s.t.p("curl.log");
     write(&tok, "secret\n");
-    s.t.stub("curl", "#!/usr/bin/env bash\nexit \"${CURL_RC:-0}\"\n");
+    s.t.stub(
+        "curl",
+        &format!(
+            "#!/usr/bin/env bash\n\
+             printf 'ARGV:%s\\n' \"$*\" >> \"{curl_log}\"\n\
+             prev=''\n\
+             for a in \"$@\"; do\n\
+               if [ \"$prev\" = \"-H\" ] && [[ \"$a\" == @* ]]; then\n\
+                 printf 'AUTH:%s\\n' \"$(cat \"${{a#@}}\")\" >> \"{curl_log}\"\n\
+               fi\n\
+               prev=\"$a\"\n\
+             done\n\
+             printf '%s' \"${{CURL_HTTP_CODE:-400}}\"\n\
+             exit \"${{CURL_RC:-0}}\"\n"
+        ),
+    );
     s.t.stub("aws", "#!/usr/bin/env bash\nexit \"${AWS_RC:-0}\"\n");
 
     let o = s.t.run_env(
@@ -271,6 +287,40 @@ fn weekly_preflight_catches_bad_r2_and_bad_signer_before_building() {
     assert!(o.has("signer: answers at https://signer.invalid"), "{}", o.output);
     assert!(o.has("r2: bucket bkt reachable"), "{}", o.output);
     assert!(!exists(&s.log));
+    let recorded = read(&curl_log);
+    assert!(recorded.contains("https://signer.invalid/sign-blob"), "{recorded}");
+    assert!(!recorded.contains("/cert"), "{recorded}");
+    assert!(recorded.contains("AUTH:Authorization: Bearer secret"), "{recorded}");
+    assert!(recorded.lines().filter(|l| l.starts_with("ARGV:")).all(|l| !l.contains("secret")), "{recorded}");
+
+    // Wrong scope / unauthorized (401), artifact signing disabled (503), and
+    // transport/TLS failures must all stop preflight before building.
+    for (http_code, rc, want) in [("401", "0", "HTTP 401"), ("503", "0", "HTTP 503"), ("000", "60", "curl exit 60")] {
+        let o = s.t.run_env(
+            &format!("{}/scripts/weekly.sh", s.fake),
+            &["--preflight"],
+            &[
+                ("PULSAR_SIGNER_TOKEN_FILE", &tok),
+                ("CURL_HTTP_CODE", http_code),
+                ("CURL_RC", rc),
+            ],
+            true,
+        );
+        assert_eq!(o.status, 1, "code={http_code} rc={rc} stderr={}", o.stderr);
+        assert!(o.err_has("/sign-blob") && o.err_has(want), "{}", o.stderr);
+    }
+
+    let o = s.weekly(
+        &[
+            ("PULSAR_SIGNER_TOKEN_FILE", &tok),
+            ("CURL_HTTP_CODE", "401"),
+        ],
+        true,
+    );
+    assert_eq!(o.status, 1, "{}", o.stderr);
+    assert!(o.err_has("/sign-blob") && o.err_has("HTTP 401"), "{}", o.stderr);
+    assert!(!s.calls().contains("build-iso"), "{}", s.calls());
+    assert!(!s.calls().contains("dnf "), "{}", s.calls());
 
     let o = s.weekly(
         &[
