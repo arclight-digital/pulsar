@@ -157,9 +157,10 @@ beside the ISOs and committed as `keys/cosign.pub`.
   the hero mark, `svg/pulsar-animated.svg` the top bar's; `in-os/` holds the
   GDM logo, Plymouth watermark and app icon, drawn for the OS. All brand art
   is authored; nothing is recolored into a variant.
-- Wordmark: PULSAR, Host Grotesk, uppercase. The lockups set it at weight
-  650, 0.24em tracking, as outlines; live text (the site, the share card)
-  uses Host Grotesk Bold, the nearest static cut.
+- Wordmark: PULSAR, Isophase Sans, uppercase. The lockups set it in
+  SemiBold (weight 600), 0.24em tracking, as outlines. Live text on the
+  site and the share card still uses Host Grotesk Bold until the site moves
+  to Isophase Sans.
 - Tagline: "Your lighthouse in the sky." (the pulsar-as-cosmic-lighthouse
   metaphor, made personal; replaced "Lighthouses don't drift", which needed
   a decoder ring, which replaced "Fedora with a pulse", retired). Footer
@@ -167,11 +168,12 @@ beside the ISOs and committed as `keys/cosign.pub`.
   `@arclux/brand` (inlined by hand in `ByArclight.astro`; re-extract on
   version bumps) beside the colophon.
 - Palette: ink #0B0E1A, deep #241F3D, cyan #3ECBFF, periwinkle #8FA8FF,
-  violet #4B3FD4, star #E9EDF7. Fonts: Host Grotesk (UI and wordmark),
-  JetBrains Mono (code), both OFL (the license file must travel with any font
-  redistribution). Nimbus Sans (documents) is not redistributed by this repo;
+  violet #4B3FD4, star #E9EDF7. Fonts: Isophase Sans (UI and wordmark),
+  Arclight's own typeface, and JetBrains Mono (code), both OFL (the license
+  file must travel with any font redistribution). Host Grotesk, the UI font
+  before Isophase Sans 1.000, stays in the image for one release. Nimbus Sans (documents) is not redistributed by this repo;
   it comes from urw-base35-nimbus-sans-fonts, installed by the Containerfile.
-  Host Grotesk and JetBrains Mono are also bound to the generic `sans-serif`
+  Isophase Sans and JetBrains Mono are also bound to the generic `sans-serif`
   and `monospace` aliases in fontconfig, so apps that never read the GNOME
   settings still render in brand.
 - Voice: dry, technical, confident; no marketing superlatives.
