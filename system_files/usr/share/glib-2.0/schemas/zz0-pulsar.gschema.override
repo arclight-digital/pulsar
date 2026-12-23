@@ -8,8 +8,9 @@
 # 12 it has 6.36pt, with Nimbus Sans 12 beside it at 6.19pt. 12 is also the
 # size Isophase Sans was spaced, kerned and checked at in GNOME's own apps.
 # Mono matches at 12 rather than trailing at 11 -- one size across the
-# desktop, so terminal text and UI text agree. The monospace is Commit Mono
-# (its family name is "CommitMono", no space) until Isophase Mono exists.
+# desktop, so terminal text and UI text agree. The monospace is Isophase Mono
+# (assets/fonts/Isophase_Mono), the companion to Isophase Sans, since its
+# 1.000. It replaced Commit Mono, which is no longer in the image.
 #
 # Isophase Sans is Arclight's own typeface (assets/fonts/Isophase_Sans), the
 # interface font since its 1.000. It replaced Host Grotesk, which is no longer
@@ -31,7 +32,7 @@
 [org.gnome.desktop.interface]
 font-name='Isophase Sans 12'
 document-font-name='Nimbus Sans 12'
-monospace-font-name='CommitMono 12'
+monospace-font-name='Isophase Mono 12'
 color-scheme='prefer-dark'
 # Both keys are HiDPI decisions, not taste. The target panel is 2560x1600 at
 # 16" (~189 DPI), where there are enough pixels that fitting glyphs TO the
