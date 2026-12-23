@@ -169,9 +169,11 @@ beside the ISOs and committed as `keys/cosign.pub`.
 - Palette: ink #0B0E1A, deep #241F3D, cyan #3ECBFF, periwinkle #8FA8FF,
   violet #4B3FD4, star #E9EDF7. Fonts: Isophase Sans (UI and wordmark),
   Arclight's own typeface, and JetBrains Mono (code), both OFL (the license
-  file must travel with any font redistribution). Nimbus Sans (documents) is not redistributed by this repo;
+  file must travel with any font redistribution). The OS's default monospace
+  is Commit Mono (OFL) until Arclight's Isophase Mono exists; JetBrains Mono
+  stays installed and stays the code face of the site and the apps. Nimbus Sans (documents) is not redistributed by this repo;
   it comes from urw-base35-nimbus-sans-fonts, installed by the Containerfile.
-  Isophase Sans and JetBrains Mono are also bound to the generic `sans-serif`
+  Isophase Sans and Commit Mono are also bound to the generic `sans-serif`
   and `monospace` aliases in fontconfig, so apps that never read the GNOME
   settings still render in brand.
 - Voice: dry, technical, confident; no marketing superlatives.

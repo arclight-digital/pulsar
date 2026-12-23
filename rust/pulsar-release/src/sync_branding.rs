@@ -193,7 +193,7 @@ pub fn main(_args: &[String]) -> R {
         }
         _ => {}
     }
-    for (src, dst) in [("Isophase_Sans", "isophase-sans"), ("JetBrains_Mono", "jetbrains-mono")] {
+    for (src, dst) in [("Isophase_Sans", "isophase-sans"), ("Commit_Mono", "commit-mono"), ("JetBrains_Mono", "jetbrains-mono")] {
         let cuts = a.join("fonts").join(src).join("static");
         let pattern = format!("{}/*.ttf", glob::Pattern::escape(&cuts.to_string_lossy()));
         let faces: Vec<PathBuf> = glob::glob(&pattern).map(|g| g.flatten().collect()).unwrap_or_default();

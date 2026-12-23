@@ -86,8 +86,8 @@ enum PulsarHaptics {
 /// registered from the bundle at launch.
 enum PulsarFonts {
     static let mono = "JetBrains Mono"
-    /// The variable font names its family "Isophase Sans Variable".
-    static let display = "Isophase Sans Variable"
+    /// The variable font names its family "Isophase Sans VF" ("Isophase Sans Variable" before 1.100).
+    static let display = "Isophase Sans VF"
 
     static func register() {
         for name in ["JetBrainsMono-VariableFont_wght", "IsophaseSans-VF"] {

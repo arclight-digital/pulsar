@@ -46,7 +46,7 @@
 - **Reduced motion:** under `prefers-reduced-motion: reduce` the pulse is off inside the SVG. The site's spin handler must check the same setting.
 
 ## Fonts
-Isophase Sans and JetBrains Mono are in `assets/fonts/` (`../fonts/`) under the OFL.
+Isophase Sans, JetBrains Mono and Commit Mono (the OS's default monospace until Isophase Mono exists) are in `assets/fonts/` (`../fonts/`) under the OFL.
 
 ## App icons (`apps/`)
 
