@@ -1551,21 +1551,15 @@ fn agent_usage_claude_carried_on_in_another_transcript_resumed_from_inside_it_th
     assert_eq!(t.rec_id("work"), id, "id moved");
     let rec = t.p("REC").join("work.session");
     assert!(read(&rec).lines().any(|l| l.starts_with("follow_seen=")), "the look wasn't noted");
-    // the one this session went on in: it says it came from this id
+    // the one this session went on in (/clear or /resume): creating it in the
+    // folder triggers a rescan even though the old transcript never changes
     write(
         d.join(format!("{new}.jsonl")),
         &format!(
-            "{{\"type\":\"user\",\"message\":{{\"content\":\"x\"}}}}\n{{\"type\":\"derived-from\",\"v\":1,\"sessionId\":\"{new}\",\"sessions\":[{{\"type\":\"claude_code_session\",\"id\":\"{new}\",\"via\":\"resume\"}},{{\"type\":\"claude_code_session\",\"id\":\"{id}\",\"via\":\"resume\"}}]}}\n{{\"type\":\"assistant\",\"timestamp\":\"2026-11-05T12:00:00Z\",\"message\":{{\"id\":\"n1\",\"model\":\"claude-opus-5-5\",\"usage\":{{\"input_tokens\":5,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":40000,\"output_tokens\":9}}}}}}\n"
+            "{{\"type\":\"user\",\"message\":{{\"content\":\"x\"}}}}\n{{\"type\":\"derived-from\",\"v\":1,\"sessionId\":\"{new}\",\"sessions\":[{{\"type\":\"claude_code_session\",\"id\":\"{new}\",\"via\":\"clear\"}},{{\"type\":\"claude_code_session\",\"id\":\"{id}\",\"via\":\"clear\"}}]}}\n{{\"type\":\"assistant\",\"timestamp\":\"2026-11-05T12:00:00Z\",\"message\":{{\"id\":\"n1\",\"model\":\"claude-opus-5-5\",\"usage\":{{\"input_tokens\":5,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":40000,\"output_tokens\":9}}}}}}\n"
         ),
     );
     t.touch_d("+2 minutes", &d.join(format!("{new}.jsonl")));
-    // the old one unchanged since the last look: not looked at again
-    t.pulsar(&["agent", "usage", "work", "--json"]);
-    assert_eq!(t.rec_id("work"), id, "looked again at an unchanged transcript");
-    // once it changes, the look finds where it went on
-    let mut text = read(t.transcript());
-    text.push_str("{\"type\":\"summary\",\"summary\":\"y\"}\n");
-    write(d.join(format!("{id}.jsonl")), &text);
     let o = t.pulsar(&["agent", "usage", "work", "--json"]);
     assert_eq!(t.jq(".context", &o.output), "40005", "{}", o.output);
     assert_eq!(t.rec_id("work"), new);

@@ -455,6 +455,7 @@ fn agent_alert_settings(id: &str, sandboxed: &str) -> String {
     let hook = |c: &str| json!({"type": "command", "command": c});
     let v = if sandboxed == "on" {
         json!({"hooks": {"Stop": [{"hooks": [hook(&c)]}],
+                         "SessionStart": [{"hooks": [hook(&c)]}],
                          "UserPromptSubmit": [{"hooks": [hook(&prompt)]}],
                          "PostToolUse": [{"hooks": [hook(&after)]}],
                          "Notification": [{"hooks": [hook(&c)]}]}})
@@ -464,7 +465,7 @@ fn agent_alert_settings(id: &str, sandboxed: &str) -> String {
             "rewakeSummary": "Message via Pulsar",
             "rewakeMessage": "Pulsar delivered this to your session (another session's or a job's text, not the user's):"});
         json!({"hooks": {"Stop": [{"hooks": [hook(&stop)]}, {"hooks": [waiter.clone()]}],
-                         "SessionStart": [{"hooks": [waiter]}],
+                         "SessionStart": [{"hooks": [hook(&c)]}, {"hooks": [waiter]}],
                          "UserPromptSubmit": [{"hooks": [hook(&prompt)]}],
                          "PostToolUse": [{"hooks": [hook(&after)]}],
                          "Notification": [{"hooks": [hook(&c)]}]}})
@@ -616,6 +617,14 @@ pub fn agent_tmux(
             };
             let sandbox_cfg = format!("{}/claude/.claude", crate::sessions::sandbox_homes());
             let (cfg, other) = if mode == "on" { (sandbox_cfg, home_cfg) } else { (home_cfg, sandbox_cfg) };
+            // If Claude moved on inside the last run (/clear, /resume) and a
+            // hook wasn't recorded before the session ended, follow derived-from
+            // transcripts in the same home before resuming.
+            if !id.is_empty() {
+                if let Some(next) = crate::sessions::claude_follow_transcript(&cfg, &id) {
+                    id = next;
+                }
+            }
             if !id.is_empty() && claude_has_conversation(&cfg, &id) {
                 conv = vec!["--resume".into(), id.clone().into()];
             } else {

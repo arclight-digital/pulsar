@@ -329,6 +329,72 @@ fn hook_id(s: &[u8]) -> Option<B> {
     session_get(s, "hook_id").or_else(|| session_get(s, "id"))
 }
 
+/// A Claude Code conversation id (UUID: lowercase hex digits and hyphens).
+fn valid_claude_id(id: &[u8]) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && !id.starts_with(b"-")
+        && id.iter().all(|&b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b) || b == b'-')
+}
+
+/// Updates a Claude session's recorded conversation id when Claude starts
+/// or switches to a new conversation inside the running session (/clear,
+/// /resume, /compact). Keeps the original id in hook_id so the running
+/// process's hooks keep finding their alert and mail files, and clears
+/// follow_seen, in one atomic rewrite that preserves the record's mtime.
+fn record_claude_id(s: &[u8], new_id: &[u8]) {
+    if !valid_claude_id(new_id) {
+        return;
+    }
+    let cur = session_val(s, "id");
+    if cur == new_id {
+        return;
+    }
+    let dir = agent_sessions();
+    let rec = join(&[&dir, b"/", s, b".session"]);
+    let Ok(old) = std::fs::read(path(&rec)) else { return };
+    let keep_hook = session_get(s, "hook_id").is_none() && !cur.is_empty();
+    let mut text = Vec::with_capacity(old.len() + 96);
+    for l in old.split_inclusive(|&c| c == b'\n') {
+        let body = l.strip_suffix(b"\n").unwrap_or(l);
+        if body.starts_with(b"id=") || body.starts_with(b"follow_seen=") || (keep_hook && body.starts_with(b"hook_id=")) {
+            continue;
+        }
+        text.extend_from_slice(body);
+        text.push(b'\n');
+    }
+    if keep_hook {
+        text.extend_from_slice(b"hook_id=");
+        text.extend_from_slice(&cur);
+        text.push(b'\n');
+    }
+    text.extend_from_slice(b"id=");
+    text.extend_from_slice(new_id);
+    text.push(b'\n');
+    let prefix = format!(".{}.", lossy(s));
+    let Ok(mut tf) = tempfile::Builder::new().prefix(&prefix).suffix("").rand_bytes(6).tempfile_in(path(&dir)) else {
+        return;
+    };
+    let wrote = (|| -> std::io::Result<()> {
+        tf.write_all(&text)?;
+        tf.as_file().sync_all()?;
+        let m = std::fs::metadata(path(&rec))?;
+        let ts = [
+            libc::timespec { tv_sec: m.atime() as libc::time_t, tv_nsec: m.atime_nsec() as _ },
+            libc::timespec { tv_sec: m.mtime() as libc::time_t, tv_nsec: m.mtime_nsec() as _ },
+        ];
+        let c_tmp = CString::new(tf.path().as_os_str().as_bytes())
+            .map_err(|_| std::io::Error::from_raw_os_error(libc::EINVAL))?;
+        if unsafe { libc::utimensat(libc::AT_FDCWD, c_tmp.as_ptr(), ts.as_ptr(), 0) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    })();
+    if wrote.is_ok() {
+        let _ = tf.persist(path(&rec));
+    }
+}
+
 /// tmux, on the agents' server; the config only matters when this starts it
 fn atmux(args: &[&OsStr]) -> Command {
     let sock = common::env_or("PULSAR_AGENT_TMUX_SOCKET", "pulsar-agents");
@@ -557,8 +623,13 @@ pub fn agent_notify(args: &[String]) -> ! {
         if let Some(js) = js {
             let (st, e) = json_field("hook_event_name", &js);
             event = if st == 0 { e } else { B::new() };
-            if event == b"UserPromptSubmit" || event == b"PostToolUse" {
-                // a turn started (or went on after a permission answer)
+            let (sst, sid) = json_field("session_id", &js);
+            if sst == 0 {
+                record_claude_id(t, &sid);
+            }
+            if event == b"UserPromptSubmit" || event == b"PostToolUse" || event == b"SessionStart" {
+                // a turn started, went on after a permission answer, or Claude
+                // started, cleared or resumed a conversation
                 atmux_quiet(&[o("set-option"), o("-u"), o("-t"), os(&win(t)), o("@pulsar-alert")]);
                 common::exit(0);
             }

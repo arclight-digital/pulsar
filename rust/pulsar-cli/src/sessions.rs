@@ -369,6 +369,11 @@ fn random_bytes(n: usize) -> Vec<u8> {
 /// value takes the key out. The record's time is when the session was
 /// last active, so it is kept (touch -r).
 pub fn session_set(n: &str, key: &str, val: &str) -> R<()> {
+    session_set_many(n, &[(key, val)])
+}
+
+/// Updates one or more keys of a session's record in one atomic rewrite.
+fn session_set_many(n: &str, updates: &[(&str, &str)]) -> R<()> {
     let f = record(n);
     if !common::exists(&f) {
         return Err(1);
@@ -385,16 +390,20 @@ pub fn session_set(n: &str, key: &str, val: &str) -> R<()> {
         }
     };
     let mut text = Vec::new();
-    let pre = format!("{key}=");
     for l in old.split_inclusive(|&c| c == b'\n') {
         let body = l.strip_suffix(b"\n").unwrap_or(l);
-        if !body.starts_with(pre.as_bytes()) {
+        let skip = updates.iter().any(|(k, _)| {
+            body.len() > k.len() && body.starts_with(k.as_bytes()) && body[k.len()] == b'='
+        });
+        if !skip {
             text.extend_from_slice(body);
             text.push(b'\n');
         }
     }
-    if !val.is_empty() {
-        text.extend_from_slice(format!("{key}={}\n", val.replace('\n', " ")).as_bytes());
+    for (k, val) in updates {
+        if !val.is_empty() {
+            text.extend_from_slice(format!("{k}={}\n", val.replace('\n', " ")).as_bytes());
+        }
     }
     replace_record(&tmp, &f, &text, Some(&f))
 }
@@ -731,6 +740,79 @@ fn agy_live_conversation(n: &str) -> Option<String> {
 // agent usage: what a session's conversation has cost in tokens.
 // ---------------------------------------------------------------------------
 
+/// A Claude Code conversation id (UUID: lowercase hex digits and hyphens).
+fn valid_claude_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && !id.starts_with('-')
+        && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b) || b == b'-')
+}
+
+/// The newest plain transcript file `<cfg>/projects/*/<id>.jsonl`.
+fn claude_transcript_in(cfg: &str, id: &str) -> Option<String> {
+    let mut f = String::new();
+    let projects = format!("{cfg}/projects");
+    for d in common::matches(&projects, "*") {
+        let t = format!("{d}/{id}.jsonl");
+        if !plain(&t) {
+            continue;
+        }
+        if f.is_empty() || newer(&t, &f) {
+            f = t;
+        }
+    }
+    (!f.is_empty()).then_some(f)
+}
+
+/// Follows derived-from transcripts in `folder` starting from `(start_f, start_id)`.
+/// Returns `(latest_file, latest_id, saw_empty)` where `saw_empty` is true if any
+/// newer `.jsonl` in the folder had 0 bytes (just created, header not written yet).
+fn follow_derived_in_folder(folder: &str, start_f: &str, start_id: &str) -> (String, String, bool) {
+    let mut cur_f = start_f.to_string();
+    let mut cur_id = start_id.to_string();
+    let mut saw_empty = false;
+    for _ in 0..16 {
+        let mut next = String::new();
+        let mut next_id = String::new();
+        let pat = format!("\"id\":\"{cur_id}\",\"via\":");
+        for t2 in common::matches(folder, "*.jsonl") {
+            if !plain(&t2) || !newer(&t2, &cur_f) {
+                continue;
+            }
+            if std::fs::metadata(&t2).is_ok_and(|m| m.len() == 0) {
+                saw_empty = true;
+                continue;
+            }
+            // Claude writes derived-from in the first few lines; cap the read so
+            // multi-hundred-MB transcripts never blow RAM or time out.
+            let text = read_head_within(&t2, 65536, 5);
+            let has = |p: &str| text.as_ref().is_some_and(|t| t.windows(p.len()).any(|w| w == p.as_bytes()));
+            if has(&pat) && has("\"type\":\"derived-from\"") && (next.is_empty() || newer(&t2, &next)) {
+                let cand = name_of(&t2, ".jsonl");
+                if valid_claude_id(&cand) && cand != cur_id {
+                    next = t2;
+                    next_id = cand;
+                }
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        cur_f = next;
+        cur_id = next_id;
+    }
+    (cur_f, cur_id, saw_empty)
+}
+
+/// Follows derived-from transcripts for `id` inside Claude config dir `cfg`,
+/// returning the latest successor id if Claude moved on (/clear, /resume).
+pub fn claude_follow_transcript(cfg: &str, id: &str) -> Option<String> {
+    let f = claude_transcript_in(cfg, id)?;
+    let folder = f.rsplit_once('/').map_or(f.as_str(), |(a, _)| a);
+    let (_, next_id, _) = follow_derived_in_folder(folder, &f, id);
+    (next_id != id).then_some(next_id)
+}
+
 /// session_usage <session>: one JSON object, or None when there is nothing.
 fn session_usage(s: &str) -> Option<String> {
     if session_get(s, "agent").as_deref() != Some("claude") {
@@ -747,56 +829,33 @@ fn session_usage(s: &str) -> Option<String> {
     } else {
         claude_config()
     };
-    let mut f = String::new();
-    let projects = format!("{c}/projects");
-    for d in common::matches(&projects, "*") {
-        let t = format!("{d}/{id}.jsonl");
-        if !plain(&t) {
-            continue;
-        }
-        if f.is_empty() || newer(&t, &f) {
-            f = t;
-        }
-    }
-    if f.is_empty() {
-        return None;
-    }
-    // Claude can carry on in another transcript: a newer one in the same
-    // folder whose derived-from names this id. Looked for once per state of
-    // this file (follow_seen), and remembered as the session's id.
+    let mut f = claude_transcript_in(&c, &id)?;
+    // Claude can carry on in another transcript (/clear, /resume): a newer
+    // one in the same folder whose derived-from header names this id. Keyed
+    // on both the folder's stat (so creating a new file on /clear triggers a
+    // scan even while the old file stays untouched) and this file's state
+    // (follow_seen), and remembered as the session's id.
+    let folder = f.rsplit_once('/').map_or(f.as_str(), |(a, _)| a).to_string();
+    let dir_state = std::fs::metadata(&folder)
+        .map(|m| format!("{}:{}:{}", m.mtime(), m.mtime_nsec(), m.len()))
+        .unwrap_or_default();
     let mt = size_time(&f).unwrap_or_default();
+    let state = format!("{dir_state}|{mt}");
     let seen = get_or(s, "follow_seen", "");
-    if seen != mt {
-        let folder = f.rsplit_once('/').map_or(f.as_str(), |(a, _)| a).to_string();
-        let mut next = String::new();
-        let pat = format!("\"id\":\"{id}\",\"via\":");
-        for t2 in common::matches(&folder, "*.jsonl") {
-            if !plain(&t2) || !newer(&t2, &f) {
-                continue;
+    if seen != state {
+        let (next_f, next_id, saw_empty) = follow_derived_in_folder(&folder, &f, &id);
+        if next_id != id {
+            // its hooks keep the id they were started with (hook_id)
+            let mut updates: Vec<(&str, &str)> = Vec::new();
+            if session_get(s, "hook_id").is_none() {
+                updates.push(("hook_id", &id));
             }
-            // the transcript, read for at most 5 s (a stalled file is passed over)
-            let text = read_within(&t2, 5);
-            let has = |p: &str| text.as_ref().is_some_and(|t| t.windows(p.len()).any(|w| w == p.as_bytes()));
-            if has(&pat) && has("\"type\":\"derived-from\"") && (next.is_empty() || newer(&t2, &next)) {
-                next = t2.clone();
-            }
-        }
-        if !next.is_empty() {
-            let t2 = name_of(&next, ".jsonl");
-            if !t2.is_empty() && t2.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b) || b == b'-') {
-                // its hooks keep the id they were started with (hook_id)
-                if session_get(s, "hook_id").is_none() {
-                    let _ = session_set(s, "hook_id", &id);
-                }
-                let _ = session_set(s, "id", &t2);
-                let _ = session_set(s, "follow_seen", "");
-                f = next.clone();
-            } else {
-                next.clear();
-            }
-        }
-        if next.is_empty() {
-            let _ = session_set(s, "follow_seen", &mt);
+            updates.push(("id", &next_id));
+            updates.push(("follow_seen", ""));
+            let _ = session_set_many(s, &updates);
+            f = next_f;
+        } else if !saw_empty {
+            let _ = session_set(s, "follow_seen", &state);
         }
     }
     let mut files = vec![f.clone()];
@@ -863,13 +922,20 @@ fn session_usage(s: &str) -> Option<String> {
     Some(out_)
 }
 
-/// A plain file's bytes, or None when it can't be read in that many
-/// seconds (the read is left behind in its thread).
-fn read_within(path: &str, secs: u64) -> Option<Vec<u8>> {
+/// Up to `max_bytes` from the start of a plain file, or None when it can't
+/// be opened and read in `secs` seconds (the read is left behind in its
+/// thread).
+fn read_head_within(path: &str, max_bytes: u64, secs: u64) -> Option<Vec<u8>> {
+    use std::io::Read;
     let (tx, rx) = std::sync::mpsc::channel();
     let p = path.to_string();
     std::thread::spawn(move || {
-        let _ = tx.send(pulsar_core::safe_fs::read_regular(&p, None).ok());
+        let res = pulsar_core::safe_fs::open_regular(&p).and_then(|mut f| {
+            let mut buf = Vec::new();
+            (&mut f).take(max_bytes).read_to_end(&mut buf)?;
+            Ok(buf)
+        });
+        let _ = tx.send(res.ok());
     });
     rx.recv_timeout(std::time::Duration::from_secs(secs)).ok().flatten()
 }
@@ -1756,6 +1822,9 @@ fn session_json(n: &str, row: &str, no_git: &mut i32) -> R<Vec<u8>> {
         String::new()
     };
     let u = session_usage(n).unwrap_or_else(|| "null".into());
+    if agent == "claude" {
+        conv = get_or(n, "id", "");
+    }
     let staged = staged_count(n);
     let live_flag = if row.is_empty() { "" } else { "1" };
     let archived = get_or(n, "archived", "");

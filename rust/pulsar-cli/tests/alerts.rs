@@ -652,12 +652,74 @@ fn a_turn_starting_clears_waiting_and_says_nothing() {
     t.note("work", r#"{"hook_event_name":"Stop"}"#);
     t.notify("work");
     assert_eq!(t.opt("work", "@pulsar-alert").as_deref(), Some("Stop"));
-    for e in ["UserPromptSubmit", "PostToolUse"] {
+    for e in ["UserPromptSubmit", "PostToolUse", "SessionStart"] {
         t.note("work", &format!("{{\"hook_event_name\":\"{e}\"}}"));
         let r = t.notify("work");
         assert_eq!(r.status, 0);
         assert!(t.sd().is_empty());
         assert_eq!(t.opt("work", "@pulsar-alert"), None);
+    }
+}
+
+#[test]
+fn claude_session_start_and_stop_update_recorded_id_after_clear_keeping_hook_id() {
+    let t = T::new();
+    let rec_path = format!("{}/work.session", t.rec());
+    t.session("work", "claude", "follow_seen=123:456\n");
+    t.write("tmux/pulsar-agents/work.opts", r#"{"@pulsar-alert": "Stop"}"#);
+
+    // First /clear: SessionStart reports the new session_id. No notification,
+    // waiting alert clears, follow_seen clears, hook_id preserves the started id.
+    let id2 = "11111111-2222-3333-4444-555555555555";
+    t.note("work", &format!(r#"{{"hook_event_name":"SessionStart","source":"clear","session_id":"{id2}"}}"#));
+    let r = t.notify("work");
+    assert_eq!(r.status, 0, "{}", r.err);
+    assert!(t.sd().is_empty());
+    assert_eq!(t.opt("work", "@pulsar-alert"), None);
+    let rec = t.read(&rec_path);
+    assert!(rec.contains(&format!("id={id2}\n")), "{rec}");
+    assert!(rec.contains("hook_id=id-work\n"), "{rec}");
+    assert!(!rec.contains("follow_seen="), "{rec}");
+
+    // Second /clear in the same Claude process: hooks still write under hook_id
+    // (id-work.json), id moves again, hook_id stays id-work.
+    let id3 = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    t.note("work", &format!(r#"{{"hook_event_name":"SessionStart","source":"clear","session_id":"{id3}"}}"#));
+    let r = t.notify("work");
+    assert_eq!(r.status, 0, "{}", r.err);
+    assert!(t.sd().is_empty());
+    let rec = t.read(&rec_path);
+    assert!(rec.contains(&format!("id={id3}\n")), "{rec}");
+    assert!(rec.contains("hook_id=id-work\n"), "{rec}");
+    assert!(!rec.contains(id2), "{rec}");
+
+    // Stop carrying a new session_id (e.g. if SessionStart was missed) also
+    // updates id while still delivering the normal Stop notification.
+    let id4 = "99999999-8888-7777-6666-555555555555";
+    t.note("work", &format!(r#"{{"hook_event_name":"Stop","session_id":"{id4}"}}"#));
+    let r = t.notify("work");
+    assert_eq!(r.status, 0, "{}", r.err);
+    assert_eq!(t.sd_arg(1), "work: Claude Code is done");
+    let rec = t.read(&rec_path);
+    assert!(rec.contains(&format!("id={id4}\n")), "{rec}");
+    assert!(rec.contains("hook_id=id-work\n"), "{rec}");
+
+    // idle_prompt Notification carrying a new session_id updates id quietly.
+    let id5 = "fedcba98-7654-3210-fedc-ba9876543210";
+    t.note("work", &format!(r#"{{"hook_event_name":"Notification","notification_type":"idle_prompt","session_id":"{id5}"}}"#));
+    let r = t.notify("work");
+    assert_eq!(r.status, 0, "{}", r.err);
+    assert!(t.sd().is_empty());
+    let rec = t.read(&rec_path);
+    assert!(rec.contains(&format!("id={id5}\n")), "{rec}");
+
+    // Malformed or unsafe session_id values are ignored.
+    for bad in ["../escape", "-flag", "UPPER-CASE", "has space", "a\nb"] {
+        t.note("work", &serde_json::json!({"hook_event_name": "SessionStart", "session_id": bad}).to_string());
+        let r = t.notify("work");
+        assert_eq!(r.status, 0, "{}", r.err);
+        let rec = t.read(&rec_path);
+        assert!(rec.contains(&format!("id={id5}\n")), "bad={bad:?}: {rec}");
     }
 }
 

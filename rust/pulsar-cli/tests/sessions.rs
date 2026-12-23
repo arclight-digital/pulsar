@@ -693,30 +693,44 @@ fn agent_usage_claude_carried_on_in_another_transcript_the_session_follows_it() 
     set_mtime(&f, now() - 600);
     // a newer transcript in the folder that came from elsewhere: not this session's
     let other = "11111111-0000-0000-0000-000000000000";
+    let other_f = d.join(format!("{other}.jsonl"));
     fs::write(
-        d.join(format!("{other}.jsonl")),
+        &other_f,
         format!("{{\"type\":\"derived-from\",\"sessions\":[{{\"type\":\"claude_code_session\",\"id\":\"{other}\",\"via\":\"resume\"}}]}}\n"),
     )
     .unwrap();
     let r = t.run(&["agent", "usage", "work", "--json"]);
     assert_eq!(r.out, USAGE_JSON, "{}", r.err);
     assert!(t.rec("work").contains(&format!("id={ID}\n")) && t.rec("work").contains("\nfollow_seen="), "{}", t.rec("work"));
-    // the one it went on in, newer, says it came from this id; unchanged, it isn't looked for
+    // while neither the folder nor the transcript changed, it does not rescan
+    let seen_before = t.rec("work");
+    fs::set_permissions(&other_f, fs::Permissions::from_mode(0o000)).unwrap();
+    let r = t.run(&["agent", "usage", "work", "--json"]);
+    fs::set_permissions(&other_f, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(r.out, USAGE_JSON, "{}", r.err);
+    assert_eq!(t.rec("work"), seen_before);
+    // once /clear creates a newer derived transcript in the folder (without
+    // touching the old transcript f), the folder's state changes and it
+    // follows immediately — even past 64 KiB and across chained /clears
+    let mid = "88888888-7777-6666-5555-444444444444";
     let new = "99999999-8888-7777-6666-555555555555";
+    let mid_f = d.join(format!("{mid}.jsonl"));
+    let new_f = d.join(format!("{new}.jsonl"));
     fs::write(
-        d.join(format!("{new}.jsonl")),
+        &mid_f,
+        format!("{{\"type\":\"derived-from\",\"sessions\":[{{\"type\":\"claude_code_session\",\"id\":\"{ID}\",\"via\":\"clear\"}}]}}\n"),
+    )
+    .unwrap();
+    set_mtime(&mid_f, now() - 200);
+    let pad = "x".repeat(80_000);
+    fs::write(
+        &new_f,
         format!(
-            "{{\"type\":\"derived-from\",\"sessions\":[{{\"type\":\"claude_code_session\",\"id\":\"{ID}\",\"via\":\"resume\"}}]}}\n{{\"type\":\"assistant\",\"timestamp\":\"2026-11-05T12:00:00Z\",\"message\":{{\"id\":\"n1\",\"model\":\"claude-opus-5-5\",\"usage\":{{\"input_tokens\":5,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":40000,\"output_tokens\":9}}}}}}\n"
+            "{{\"type\":\"derived-from\",\"sessions\":[{{\"type\":\"claude_code_session\",\"id\":\"{mid}\",\"via\":\"clear\"}}]}}\n{{\"type\":\"user\",\"message\":{{\"content\":\"{pad}\"}}}}\n{{\"type\":\"assistant\",\"timestamp\":\"2026-11-05T12:00:00Z\",\"message\":{{\"id\":\"n1\",\"model\":\"claude-opus-5-5\",\"usage\":{{\"input_tokens\":5,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":40000,\"output_tokens\":9}}}}}}\n"
         ),
     )
     .unwrap();
-    t.run(&["agent", "usage", "work", "--json"]);
-    assert!(t.rec("work").contains(&format!("id={ID}\n")), "looked again: {}", t.rec("work"));
-    // once it changes, the look finds where it went on
-    let mut c = fs::read_to_string(&f).unwrap();
-    c.push_str("{\"type\":\"summary\",\"summary\":\"y\"}\n");
-    fs::write(&f, c).unwrap();
-    set_mtime(&f, now() - 300);
+    set_mtime(&new_f, now() - 100);
     let r = t.run(&["agent", "usage", "work", "--json"]);
     assert!(r.out.contains("\"context\":40005"), "{}{}", r.out, r.err);
     let rec = t.rec("work");

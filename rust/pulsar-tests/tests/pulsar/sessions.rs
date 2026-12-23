@@ -623,13 +623,13 @@ fn human_driven_delivery_no_mail_is_written_so_the_hooks_hand_over_nothing_and_s
     // session follows a switch: the waiter at a turn's end and at the start
     assert_eq!(hook_keys(&settings), ["Notification", "PostToolUse", "SessionStart", "Stop", "UserPromptSubmit"], "{settings}");
     assert_eq!(
-        [&settings["hooks"]["Stop"][1]["hooks"][0]["asyncRewake"], &settings["hooks"]["SessionStart"][0]["hooks"][0]["asyncRewake"]],
+        [&settings["hooks"]["Stop"][1]["hooks"][0]["asyncRewake"], &settings["hooks"]["SessionStart"][1]["hooks"][0]["asyncRewake"]],
         [&Value::Bool(true), &Value::Bool(true)],
         "{settings}"
     );
-    // sandboxed: nothing that takes mail or wakes Claude
+    // sandboxed: SessionStart still records conversation id changes, with nothing that takes mail or wakes Claude
     let sbs = t.claude_settings("sid-s", true);
-    assert_eq!(hook_keys(&sbs), ["Notification", "PostToolUse", "Stop", "UserPromptSubmit"], "{sbs}");
+    assert_eq!(hook_keys(&sbs), ["Notification", "PostToolUse", "SessionStart", "Stop", "UserPromptSubmit"], "{sbs}");
     fn any_async(v: &Value) -> bool {
         match v {
             Value::Object(o) => o.contains_key("async") || o.contains_key("asyncRewake") || o.contains_key("rewakeMessage") || o.values().any(any_async),
@@ -649,7 +649,7 @@ fn human_driven_delivery_no_mail_is_written_so_the_hooks_hand_over_nothing_and_s
     // so every hook says nothing to Claude and exits 0
     let mut sp = claude_pid(&t);
     let pid = sp.id().to_string();
-    for ev in ["Stop", "Notification", "UserPromptSubmit", "PostToolUse"] {
+    for ev in ["SessionStart", "Stop", "Notification", "UserPromptSubmit", "PostToolUse"] {
         let o = t.sh_split(&t.stop_hook("sid-a", ev, 0), &format!("{{\"hook_event_name\":\"{ev}\"}}\n"), &[("CLAUDE_PID", &pid)]);
         assert!(o.status == 0 && o.stdout.is_empty(), "{ev}: {} {}", o.status, o.stdout);
     }

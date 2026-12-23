@@ -377,8 +377,11 @@ fn agent_notify_claudes_hooks_ring_the_bell_on_its_own_terminal_say_why_in_a_fil
     assert!(a.contains(r#"echo "{\"hook_event_name\":\"PostToolUse\"}""#), "{a}");
     let waiter = &v["hooks"]["Stop"][1]["hooks"][0];
     assert_eq!(serde_json::json!([waiter["async"], waiter["asyncRewake"], waiter["rewakeSummary"]]), serde_json::json!([true, true, "Message via Pulsar"]));
-    // the session's start has the same waiter
-    assert_eq!(v["hooks"]["SessionStart"], serde_json::json!([{ "hooks": [waiter] }]));
+    // the session's start records the conversation id and starts the same waiter
+    assert_eq!(
+        v["hooks"]["SessionStart"],
+        serde_json::json!([{"hooks": [{"type": "command", "command": c}]}, {"hooks": [waiter]}])
+    );
     assert_eq!(t.hooked("work"), "Notification PostToolUse SessionStart Stop UserPromptSubmit");
     // the hooks reach Claude whole, as one argument
     assert_eq!(t.agent_args("work"), format!("--session-id {id} --settings {{settings}}"));
@@ -390,11 +393,12 @@ fn agent_notify_a_sandboxed_claudes_hooks_take_no_mail() {
     t.set("PULSAR_MAIL_WAIT_TICKS", "010");
     let r = t.run(&["agent", "run", "claude", "--tmux", "work", "--sandbox"]);
     assert_eq!(r.status, 0, "{}", r.all());
-    // sandboxed: Stop, the prompt, the tool and Notification; no waiter, no mail
-    assert_eq!(t.hooked("work"), "Notification PostToolUse Stop UserPromptSubmit");
+    // sandboxed: Stop, SessionStart, the prompt, the tool and Notification; no waiter, no mail
+    assert_eq!(t.hooked("work"), "Notification PostToolUse SessionStart Stop UserPromptSubmit");
     let v = t.settings("work");
     assert_eq!(v["hooks"]["Stop"].as_array().map(Vec::len), Some(1));
     assert_eq!(v["hooks"]["Stop"], v["hooks"]["Notification"]);
+    assert_eq!(v["hooks"]["SessionStart"], v["hooks"]["Notification"]);
     assert!(!v.to_string().contains(".mail"));
     assert!(t.argv("work").iter().any(|x| x == "--sandbox"));
     // unsandboxed, a waiting time of 010 is ten, and is in the hook as written
@@ -437,12 +441,36 @@ fn agent_run_tmux_a_session_that_died_comes_back_on_its_own_conversation_in_its_
     assert!(pane.iter().any(|l| l == "--resume") && pane.iter().any(|l| *l == id), "{pane:?}");
     assert!(!pane.iter().any(|l| l == "--session-id"), "both --resume and --session-id");
     assert_eq!(pane[0], t.proj());
+    // if Claude moved on via /clear while the session ran and hooks missed it,
+    // resuming follows derived-from transcripts to the newest one in this home
+    t.kill("work");
+    let mid = "11111111-2222-3333-4444-555555555555";
+    let cleared = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    let old_f = d.join(format!("{id}.jsonl"));
+    let mid_f = d.join(format!("{mid}.jsonl"));
+    let cleared_f = d.join(format!("{cleared}.jsonl"));
+    fs::write(&mid_f, format!("{{\"type\":\"derived-from\",\"sessions\":[{{\"type\":\"claude_code_session\",\"id\":\"{id}\",\"via\":\"clear\"}}]}}\n")).unwrap();
+    fs::write(&cleared_f, format!("{{\"type\":\"derived-from\",\"sessions\":[{{\"type\":\"claude_code_session\",\"id\":\"{mid}\",\"via\":\"clear\"}}]}}\n")).unwrap();
+    let set_t = |p: &Path, secs: i64| {
+        let ts = [libc::timespec { tv_sec: secs, tv_nsec: 0 }, libc::timespec { tv_sec: secs, tv_nsec: 0 }];
+        let c = std::ffi::CString::new(p.as_os_str().as_encoded_bytes()).unwrap();
+        assert_eq!(unsafe { libc::utimensat(libc::AT_FDCWD, c.as_ptr(), ts.as_ptr(), 0) }, 0);
+    };
+    let now_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    set_t(&old_f, now_s - 300);
+    set_t(&mid_f, now_s - 200);
+    set_t(&cleared_f, now_s - 100);
+    let r = t.run(&["agent", "run", "claude", "--tmux", "work"]);
+    assert_eq!(r.status, 0, "{}", r.all());
+    let pane = t.pane("work");
+    assert!(pane.iter().any(|l| l == "--resume") && pane.iter().any(|l| *l == cleared), "{pane:?}");
+    assert_eq!(t.rec_id("work"), cleared);
     // a sandboxed start of it can't reach that conversation: a new one, said
     t.kill("work");
     t.set("PULSAR_SANDBOX_HOMES", &t.s("sb"));
     let r = t.run(&["agent", "run", "claude", "--tmux", "work", "--sandbox"]);
     assert!(r.err.contains("note: work's conversation was unsandboxed; this start is sandboxed, so it begins a new one"), "{}", r.err);
-    assert_ne!(t.rec_id("work"), id);
+    assert_ne!(t.rec_id("work"), cleared);
 }
 
 #[test]
