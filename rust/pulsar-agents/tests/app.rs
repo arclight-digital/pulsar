@@ -847,3 +847,54 @@ fn terminal_links_file_uris_shell_quoting_zoom_highlight_and_keys() {
     assert_eq!(logic::term_key(keys::F, 0x46, keys::CONTROL | keys::SHIFT, &mut scrolled), TermKey::Pass);
     assert_eq!(logic::term_key(keys::LF, 0x66, keys::CONTROL, &mut scrolled), TermKey::Pass);
 }
+
+#[test]
+fn shell_tab_keys_focus_pane_scroll_exit_and_tab_labels() {
+    use logic::{PaneFocus, ShellKey};
+
+    // Pane focus switching: Ctrl+Shift+Up / Ctrl+Shift+Down only.
+    assert_eq!(logic::focus_pane_key(keys::UP, keys::CONTROL | keys::SHIFT), Some(PaneFocus::Agent));
+    assert_eq!(logic::focus_pane_key(keys::DOWN, keys::CONTROL | keys::SHIFT), Some(PaneFocus::Shell));
+    assert_eq!(logic::focus_pane_key(keys::UP, keys::ALT), None);
+    assert_eq!(logic::focus_pane_key(keys::UP, keys::CONTROL), None);
+
+    // Shell tab shortcuts: create, close, next, prev without hijacking session Ctrl+PgUp/PgDn.
+    assert_eq!(logic::shell_term_key(keys::T, keys::CONTROL | keys::SHIFT), Some(ShellKey::NewTab));
+    assert_eq!(logic::shell_term_key(keys::LT, keys::CONTROL | keys::SHIFT), Some(ShellKey::NewTab));
+    assert_eq!(logic::shell_term_key(keys::W, keys::CONTROL | keys::SHIFT), Some(ShellKey::CloseTab));
+    assert_eq!(logic::shell_term_key(keys::TAB, keys::CONTROL), Some(ShellKey::NextTab));
+    assert_eq!(logic::shell_term_key(keys::PAGE_DOWN, keys::CONTROL | keys::SHIFT), Some(ShellKey::NextTab));
+    assert_eq!(logic::shell_term_key(keys::TAB, keys::CONTROL | keys::SHIFT), Some(ShellKey::PrevTab));
+    assert_eq!(logic::shell_term_key(keys::ISO_LEFT_TAB, keys::CONTROL | keys::SHIFT), Some(ShellKey::PrevTab));
+    assert_eq!(logic::shell_term_key(keys::PAGE_UP, keys::CONTROL | keys::SHIFT), Some(ShellKey::PrevTab));
+    assert_eq!(logic::shell_term_key(keys::PAGE_DOWN, keys::CONTROL), None);
+    assert_eq!(logic::shell_term_key(keys::PAGE_UP, keys::CONTROL), None);
+    assert_eq!(logic::shell_term_key(keys::LT, keys::CONTROL), None);
+
+    // Keys that exit tmux copy-mode directly clear the Live jump indicator.
+    assert!(logic::scroll_exit_key(keys::ESCAPE, 0));
+    assert!(logic::scroll_exit_key(keys::LQ, 0));
+    assert!(logic::scroll_exit_key(keys::Q, 0));
+    assert!(logic::scroll_exit_key(keys::LC, keys::CONTROL));
+    assert!(!logic::scroll_exit_key(keys::LC, keys::CONTROL | keys::SHIFT));
+    assert!(!logic::scroll_exit_key(keys::UP, 0));
+
+    // Custom tab title overrides automatic title/cwd; blank restores automatic naming.
+    assert_eq!(logic::shell_tab_label(Some("dev server"), "u@h:~/app", "/home/u/app"), "dev server");
+    assert_eq!(logic::shell_tab_label(Some("   "), "u@h:~/app", "/home/u/app"), "app");
+    assert_eq!(logic::shell_tab_label(None, "", "/var/tmp/build"), "build");
+
+    // Tab tooltips report running state and nonzero exit codes cleanly.
+    assert_eq!(logic::shell_tab_tooltip(None, "", "/var/tmp/build", false, None), "/var/tmp/build");
+    assert_eq!(logic::shell_tab_tooltip(None, "", "/var/tmp/build", true, None), "/var/tmp/build · Running");
+    assert_eq!(logic::shell_tab_tooltip(None, "", "/var/tmp/build", false, Some(0)), "/var/tmp/build");
+    assert_eq!(logic::shell_tab_tooltip(None, "", "/var/tmp/build", false, Some(2)), "/var/tmp/build · Last command exited 2");
+
+    // Scrolling down in tmux once copy-mode has exited clears Wheel.scrolled.
+    let mut w = Wheel::default();
+    w.scrolled = true;
+    w.wheel = 3;
+    let effs = w.go(true, "0 0 0 0", "%1", (1, 1));
+    assert!(effs.is_empty());
+    assert!(!w.scrolled);
+}

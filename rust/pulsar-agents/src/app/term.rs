@@ -254,6 +254,7 @@ pub fn build_menu(t: &vte4::Terminal, select_all: bool, on_find: Option<Rc<dyn F
 pub struct TermFind {
     pub revealer: gtk::Revealer,
     pub entry: gtk::SearchEntry,
+    pub status: gtk::Label,
     pub case_btn: gtk::ToggleButton,
     pub regex_btn: gtk::ToggleButton,
     term: glib::WeakRef<vte4::Terminal>,
@@ -262,6 +263,7 @@ pub struct TermFind {
 impl TermFind {
     pub fn new(t: &vte4::Terminal) -> Rc<Self> {
         let entry = gtk::SearchEntry::builder().placeholder_text("Find in terminal").hexpand(true).build();
+        let status = gtk::Label::builder().css_classes(["find-status"]).visible(false).valign(gtk::Align::Center).build();
         let case_btn = gtk::ToggleButton::builder().label("Aa").tooltip_text("Match case").css_classes(["flat"]).build();
         let regex_btn = gtk::ToggleButton::builder().label(".*").tooltip_text("Regular expression").css_classes(["flat"]).build();
         let prev_btn = gtk::Button::builder().icon_name("go-up-symbolic").tooltip_text("Previous match (Shift+Enter)").css_classes(["flat"]).build();
@@ -270,6 +272,7 @@ impl TermFind {
 
         let bar = gtk::Box::builder().spacing(4).css_classes(["term-find"]).build();
         bar.append(&entry);
+        bar.append(&status);
         bar.append(&case_btn);
         bar.append(&regex_btn);
         bar.append(&prev_btn);
@@ -283,7 +286,7 @@ impl TermFind {
             .child(&bar)
             .build();
 
-        let f = Rc::new(Self { revealer, entry, case_btn, regex_btn, term: t.downgrade() });
+        let f = Rc::new(Self { revealer, entry, status, case_btn, regex_btn, term: t.downgrade() });
 
         let ff = Rc::downgrade(&f);
         f.entry.connect_search_changed(move |_| {
@@ -332,12 +335,19 @@ impl TermFind {
         let ff = Rc::downgrade(&f);
         keys.connect_key_pressed(move |_, k, _, st| {
             let Some(f) = ff.upgrade() else { return glib::Propagation::Proceed };
-            if k == gdk::Key::Return || k == gdk::Key::KP_Enter {
-                if st.contains(gdk::ModifierType::SHIFT_MASK) {
+            let shift = st.contains(gdk::ModifierType::SHIFT_MASK);
+            let ctrl = st.contains(gdk::ModifierType::CONTROL_MASK);
+            let alt = st.contains(gdk::ModifierType::ALT_MASK);
+            if k == gdk::Key::Return || k == gdk::Key::KP_Enter || k == gdk::Key::F3 || (ctrl && !alt && (k == gdk::Key::g || k == gdk::Key::G)) {
+                if shift {
                     f.find_prev();
                 } else {
                     f.find_next();
                 }
+                return glib::Propagation::Stop;
+            }
+            if ctrl && alt && (k == gdk::Key::f || k == gdk::Key::F) {
+                f.entry.select_region(0, -1);
                 return glib::Propagation::Stop;
             }
             if k == gdk::Key::Escape {
@@ -348,6 +358,21 @@ impl TermFind {
         });
         f.entry.add_controller(keys);
         f
+    }
+
+    fn set_miss(&self, msg: Option<&str>) {
+        match msg {
+            Some(m) => {
+                self.entry.add_css_class("find-miss");
+                self.status.set_label(m);
+                self.status.set_visible(true);
+            }
+            None => {
+                self.entry.remove_css_class("find-miss");
+                self.status.set_label("");
+                self.status.set_visible(false);
+            }
+        }
     }
 
     pub fn open(&self) {
@@ -365,7 +390,7 @@ impl TermFind {
             t.search_set_regex(None, 0);
             t.grab_focus();
         }
-        self.entry.remove_css_class("find-miss");
+        self.set_miss(None);
     }
 
     pub fn apply(&self, jump_prev: bool) {
@@ -373,7 +398,7 @@ impl TermFind {
         let q = self.entry.text();
         if q.is_empty() {
             t.search_set_regex(None, 0);
-            self.entry.remove_css_class("find-miss");
+            self.set_miss(None);
             return;
         }
         let pat = logic::build_search_pattern(q.as_str(), self.regex_btn.is_active());
@@ -385,19 +410,19 @@ impl TermFind {
             Ok(re) => {
                 t.search_set_regex(Some(&re), 0);
                 if jump_prev {
+                    // Clear prior selection before incremental lookup so typing
+                    // successive characters stays anchored on the nearest match
+                    // instead of stepping backward one match per keystroke.
+                    t.unselect_all();
                     let hit = t.search_find_previous();
-                    if hit {
-                        self.entry.remove_css_class("find-miss");
-                    } else {
-                        self.entry.add_css_class("find-miss");
-                    }
+                    self.set_miss((!hit).then_some("No matches"));
                 } else {
-                    self.entry.remove_css_class("find-miss");
+                    self.set_miss(None);
                 }
             }
             Err(_) => {
                 t.search_set_regex(None, 0);
-                self.entry.add_css_class("find-miss");
+                self.set_miss(Some("Invalid regex"));
             }
         }
     }
@@ -407,11 +432,7 @@ impl TermFind {
         if self.entry.text().is_empty() {
             return;
         }
-        if t.search_find_previous() {
-            self.entry.remove_css_class("find-miss");
-        } else {
-            self.entry.add_css_class("find-miss");
-        }
+        self.set_miss((!t.search_find_previous()).then_some("No matches"));
     }
 
     pub fn find_next(&self) {
@@ -419,12 +440,60 @@ impl TermFind {
         if self.entry.text().is_empty() {
             return;
         }
-        if t.search_find_next() {
-            self.entry.remove_css_class("find-miss");
-        } else {
-            self.entry.add_css_class("find-miss");
-        }
+        self.set_miss((!t.search_find_next()).then_some("No matches"));
     }
+}
+
+/// Build the floating bottom-right jump pill (`Bottom` for shells, `Live` for agent sessions).
+pub fn jump_pill(shell: bool) -> gtk::Button {
+    let icon = gtk::Image::builder().icon_name("go-bottom-symbolic").pixel_size(14).build();
+    let label = gtk::Label::new(Some(if shell { "Bottom" } else { "Live" }));
+    let inner = gtk::Box::builder().spacing(5).build();
+    inner.append(&icon);
+    inner.append(&label);
+    gtk::Button::builder()
+        .child(&inner)
+        .tooltip_text(if shell { "Jump to bottom" } else { "Return to live output" })
+        .css_classes(["flat", "term-jump"])
+        .halign(gtk::Align::End)
+        .valign(gtk::Align::End)
+        .margin_end(14)
+        .margin_bottom(12)
+        .visible(false)
+        .build()
+}
+
+/// Wire a shell terminal's jump-to-bottom pill to its vertical adjustment so it
+/// appears whenever scrolled above the bottom of scrollback.
+pub fn wire_shell_jump(t: &vte4::Terminal, btn: &gtk::Button) {
+    let sync = |adj: &gtk::Adjustment, btn: &gtk::Button| {
+        let gap = adj.upper() - (adj.value() + adj.page_size());
+        btn.set_visible(gap > 1.5);
+    };
+    if let Some(adj) = t.vadjustment() {
+        sync(&adj, btn);
+        let b = btn.downgrade();
+        adj.connect_value_changed(move |a| {
+            if let Some(btn) = b.upgrade() {
+                sync(a, &btn);
+            }
+        });
+        let b = btn.downgrade();
+        adj.connect_changed(move |a| {
+            if let Some(btn) = b.upgrade() {
+                sync(a, &btn);
+            }
+        });
+    }
+    let tt = t.downgrade();
+    btn.connect_clicked(move |_| {
+        let Some(term) = tt.upgrade() else { return };
+        if let Some(adj) = term.vadjustment() {
+            let bottom = (adj.upper() - adj.page_size()).max(adj.lower());
+            adj.set_value(bottom);
+        }
+        term.grab_focus();
+    });
 }
 
 /// Update a terminal's thin OSC 9;4 progress bar from VTE 0.80's progress termprops.

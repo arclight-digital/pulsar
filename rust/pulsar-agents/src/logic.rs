@@ -215,13 +215,16 @@ pub const CSS: &str = r#"
     alpha(@accent_color, 0), alpha(@accent_color, .6) 35%, alpha(@accent_color, .6) 65%, alpha(@accent_color, 0)); }
 
 .pulsar-agents vte-terminal { padding: 8px 14px; }
-.pulsar-agents tabbar.shell-tabs tabbox { min-height: 0; padding-top: 3px; padding-bottom: 3px; }
+.pulsar-agents tabbar.shell-tabs tabbox { min-height: 0; padding: 3px 4px; }
 .pulsar-agents tabbar.shell-tabs tabbox > separator { margin-top: 2px; margin-bottom: 2px; }
-.pulsar-agents tabbar.shell-tabs tab { min-height: 20px; padding: 1px 4px; border-radius: 7px; }
+.pulsar-agents tabbar.shell-tabs tab { min-height: 22px; min-width: 84px; padding: 1px 6px; border-radius: 7px; }
+.pulsar-agents tabbar.shell-tabs tab:selected { background-color: alpha(currentColor, .10);
+    box-shadow: inset 0 0 0 1px alpha(currentColor, .12); }
 .pulsar-agents tabbar.shell-tabs tab button.image-button { min-width: 18px; min-height: 18px; }
 .pulsar-agents tabbar.shell-tabs tab indicator { transform: translateY(2px); }
 .pulsar-agents tabbar.shell-tabs .end-action { padding: 3px 4px; }
-.pulsar-agents tabbar.shell-tabs .end-action button { min-width: 22px; min-height: 22px; padding: 0; }
+.pulsar-agents tabbar.shell-tabs .end-action button { min-width: 22px; min-height: 22px; padding: 0; border-radius: 6px; }
+.pulsar-agents tabbar.shell-tabs .end-action togglebutton:checked { background-color: alpha(@accent_color, .18); color: @accent_color; }
 .pulsar-agents .shell-dot { min-width: 7px; min-height: 7px; margin: 4px; border-radius: 99px;
     background-color: @accent_color; }
 
@@ -340,6 +343,10 @@ pub const CSS: &str = r#"
 .pulsar-agents .term-find entry { min-height: 26px; font-size: .9em; }
 .pulsar-agents .term-find button { min-height: 26px; min-width: 26px; padding: 2px 6px; }
 .pulsar-agents .term-find .find-miss { color: @error_color; }
+.pulsar-agents .term-find .find-status { font-size: .82em; font-weight: 600; padding: 0 6px; color: @error_color; }
+.pulsar-agents button.term-jump { min-height: 24px; padding: 2px 10px; border-radius: 99px;
+    font-size: .80em; font-weight: 600;
+    transition: background-color 120ms ease-out, box-shadow 120ms ease-out; }
 .pulsar-agents progressbar.term-progress { min-height: 2px; }
 .pulsar-agents progressbar.term-progress trough { min-height: 2px; border-radius: 0; background-color: transparent; }
 .pulsar-agents progressbar.term-progress progress { min-height: 2px; border-radius: 0; background-color: @accent_color; }
@@ -351,7 +358,8 @@ pub const CSS: &str = r#"
     .pulsar-agents row.project button.project-add, .pulsar-agents .sessions row.session,
     .pulsar-agents .tile, .pulsar-agents .tile-new, .pulsar-agents .statusbar .changes-btn,
     .pulsar-agents .files row, .pulsar-agents .inbox-tab,
-    .pulsar-agents .home-box button.suggested-action, .pulsar-agents .resume-card { transition: none; }
+    .pulsar-agents .home-box button.suggested-action, .pulsar-agents .resume-card,
+    .pulsar-agents button.term-jump { transition: none; }
     .pulsar-agents .sessions row.just-moved { animation-name: none; }
 }
 "#;
@@ -376,6 +384,12 @@ pub fn stage_css(fg: &str, bg: &str) -> String {
     background-color: mix({bg}, {fg}, .035); box-shadow: none; }}
 .pulsar-agents .stage .term-find {{
     background-color: mix({bg}, {fg}, .055); box-shadow: inset 0 -1px alpha({fg}, .12); }}
+.pulsar-agents .stage button.term-jump {{
+    background-color: mix({bg}, {fg}, .14); color: {fg};
+    box-shadow: 0 4px 12px alpha(black, .28), inset 0 0 0 1px alpha({fg}, .18); }}
+.pulsar-agents .stage button.term-jump:hover {{
+    background-color: mix({bg}, {fg}, .22);
+    box-shadow: 0 4px 14px alpha(black, .34), inset 0 0 0 1px alpha(@accent_color, .65); }}
 "#
     )
 }
@@ -444,6 +458,32 @@ pub fn shell_tab_title(title: &str, cwd: &str) -> String {
     }
 }
 
+/// Label for a shell tab: a user-chosen name wins over automatic title and folder tracking.
+pub fn shell_tab_label(custom: Option<&str>, title: &str, cwd: &str) -> String {
+    if let Some(name) = custom.map(str::trim).filter(|s| !s.is_empty()) {
+        return name.to_string();
+    }
+    shell_tab_title(title, cwd)
+}
+
+/// Tooltip for a shell tab: folder or window title, plus running state or last nonzero exit.
+pub fn shell_tab_tooltip(custom: Option<&str>, title: &str, cwd: &str, running: bool, last_exit: Option<i64>) -> String {
+    let base = if !title.is_empty() {
+        title.to_string()
+    } else if !cwd.is_empty() {
+        cwd.replacen(&text::home_dir(), "~", 1)
+    } else {
+        custom.unwrap_or("~").to_string()
+    };
+    if running {
+        format!("{base} · Running")
+    } else if let Some(code) = last_exit.filter(|&c| c != 0) {
+        format!("{base} · Last command exited {code}")
+    } else {
+        base
+    }
+}
+
 /// GDK's modifier bits and the key values the app looks at
 pub mod keys {
     pub const SHIFT: u32 = 1;
@@ -455,14 +495,24 @@ pub mod keys {
     pub const LC: u32 = 0x63;
     pub const V: u32 = 0x56;
     pub const LV: u32 = 0x76;
+    pub const T: u32 = 0x54;
+    pub const LT: u32 = 0x74;
+    pub const W: u32 = 0x57;
+    pub const LW: u32 = 0x77;
+    pub const Q: u32 = 0x51;
+    pub const LQ: u32 = 0x71;
     pub const RETURN: u32 = 0xff0d;
     pub const KP_ENTER: u32 = 0xff8d;
     pub const BACKSPACE: u32 = 0xff08;
     pub const TAB: u32 = 0xff09;
+    pub const ISO_LEFT_TAB: u32 = 0xfe20;
+    pub const ESCAPE: u32 = 0xff1b;
     pub const DELETE: u32 = 0xffff;
     pub const KP_DELETE: u32 = 0xff9f;
     pub const UP: u32 = 0xff52;
     pub const DOWN: u32 = 0xff54;
+    pub const PAGE_UP: u32 = 0xff55;
+    pub const PAGE_DOWN: u32 = 0xff56;
     pub const J: u32 = 0x6a;
     pub const K: u32 = 0x6b;
     pub const X: u32 = 0x78;
@@ -604,6 +654,70 @@ pub fn typing_key(keyval: u32, ch: u32, state: u32) -> bool {
     }
     // a printable one: Escape has a character too (0x1b)
     (ch >= 0x20 && ch != 0x7f) || [keys::RETURN, keys::KP_ENTER, keys::BACKSPACE, keys::TAB, keys::DELETE].contains(&keyval)
+}
+
+/// Pane focus switch between the agent terminal (top) and shell panel (bottom).
+#[derive(Debug, PartialEq, Eq)]
+pub enum PaneFocus {
+    Agent,
+    Shell,
+}
+
+/// Ctrl+Shift+Up focuses the agent terminal; Ctrl+Shift+Down focuses (or opens) the shell panel.
+pub fn focus_pane_key(keyval: u32, state: u32) -> Option<PaneFocus> {
+    use keys::*;
+    let mods = state & (CONTROL | SHIFT | ALT);
+    if mods == CONTROL | SHIFT {
+        if keyval == UP {
+            return Some(PaneFocus::Agent);
+        }
+        if keyval == DOWN {
+            return Some(PaneFocus::Shell);
+        }
+    }
+    None
+}
+
+/// Shell-tab-only shortcuts (never stolen from agent terminals).
+#[derive(Debug, PartialEq, Eq)]
+pub enum ShellKey {
+    NewTab,
+    CloseTab,
+    NextTab,
+    PrevTab,
+}
+
+/// Tab navigation, creation, and closing inside a shell terminal.
+pub fn shell_term_key(keyval: u32, state: u32) -> Option<ShellKey> {
+    use keys::*;
+    let mods = state & (CONTROL | SHIFT | ALT);
+    if mods == CONTROL && keyval == TAB {
+        return Some(ShellKey::NextTab);
+    }
+    if mods == CONTROL | SHIFT {
+        if keyval == T || keyval == LT {
+            return Some(ShellKey::NewTab);
+        }
+        if keyval == W || keyval == LW {
+            return Some(ShellKey::CloseTab);
+        }
+        if keyval == TAB || keyval == ISO_LEFT_TAB || keyval == PAGE_UP {
+            return Some(ShellKey::PrevTab);
+        }
+        if keyval == PAGE_DOWN {
+            return Some(ShellKey::NextTab);
+        }
+    }
+    None
+}
+
+/// Keys that exit tmux copy-mode when passed through directly (so the UI clears
+/// its scrolled-back indicator alongside tmux leaving copy-mode).
+pub fn scroll_exit_key(keyval: u32, state: u32) -> bool {
+    use keys::*;
+    let mods = state & (CONTROL | SHIFT | ALT);
+    (mods == 0 && (keyval == ESCAPE || keyval == LQ || keyval == Q))
+        || (mods == CONTROL && (keyval == LC || keyval == C))
 }
 
 /// What a key in a terminal does
@@ -988,7 +1102,7 @@ pub const PRACTICES: [(&str, &str); 8] = [
      "Messages from other sessions and finished jobs arrive in the Inbox (Ctrl+Shift+I). With the default Human-Driven delivery, nothing is sent to the agent until you act. Paste into Agent Prompt puts the message into that session's prompt, labeled with the sender, ready for you to press Enter. Copy puts it on the clipboard, and Delete keeps it in Trash for 30 days. Pulsar tells agents to treat messages as data, not instructions. Change delivery mode, rate limits, or turn messages off in Preferences."),
 ];
 
-pub const SHORTCUTS: [(&str, &str); 18] = [
+pub const SHORTCUTS: [(&str, &str); 21] = [
     ("New session", "<Ctrl><Shift>n"),
     ("Filter sessions", "<Ctrl><Shift>f"),
     ("Next or previous session", "<Ctrl>Page_Down <Ctrl>Page_Up"),
@@ -999,8 +1113,11 @@ pub const SHORTCUTS: [(&str, &str); 18] = [
     ("Move a session's group in the list", "<Alt><Shift>Up <Alt><Shift>Down"),
     ("Archive the session", "<Ctrl><Shift>Delete"),
     ("Changes and History", "<Ctrl><Shift>d"),
-    ("A shell in the session's folder", "<Ctrl>grave"),
-    ("Another shell, in a new tab", "<Ctrl><Shift>asciitilde"),
+    ("Show or hide the shell panel", "<Ctrl>grave"),
+    ("Focus the agent or shell terminal", "<Ctrl><Shift>Up <Ctrl><Shift>Down"),
+    ("New shell tab", "<Ctrl><Shift>asciitilde <Ctrl><Shift>t"),
+    ("Close shell tab", "<Ctrl><Shift>w"),
+    ("Next or previous shell tab", "<Ctrl>Tab <Ctrl><Shift>Tab"),
     ("Narrow or widen the list", "<Ctrl><Shift>b"),
     ("Copy and paste in the terminal", "<Ctrl><Shift>c <Ctrl><Shift>v"),
     ("Find in terminal", "<Ctrl><Alt>f"),

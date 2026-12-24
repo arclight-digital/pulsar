@@ -408,20 +408,30 @@ fn a_terminals_hyperlinks_regex_urls_search_and_osc_progress_work_in_vte(_e: &En
     assert_eq!(term::link_at(&vt, pad_x + cw * 8.5, pad_y + ch * 2.5).as_deref(), Some("https://www.example.org/guide"));
     assert_eq!(term::link_at(&vt, pad_x + cw * 2.5, pad_y + ch * 3.5).as_deref(), Some("file:///tmp/demo.rs#L10-L20"));
 
-    // Inline search finds matching text and marks misses with .find-miss
+    // Inline search finds matching text, marks misses with .find-miss and status text,
+    // and reports invalid regular expressions clearly.
     find.open();
     assert!(find.revealer.reveals_child());
     find.entry.set_text("example");
     find.apply(true);
     assert!(!find.entry.has_css_class("find-miss"));
+    assert!(!find.status.is_visible());
     find.find_next();
     assert!(!find.entry.has_css_class("find-miss"));
     find.entry.set_text("definitely-not-present-xyz");
     find.apply(true);
     assert!(find.entry.has_css_class("find-miss"));
+    assert!(find.status.is_visible() && find.status.label() == "No matches");
+    find.regex_btn.set_active(true);
+    find.entry.set_text("[unclosed");
+    find.apply(true);
+    assert!(find.entry.has_css_class("find-miss"));
+    assert!(find.status.is_visible() && find.status.label() == "Invalid regex");
+    find.regex_btn.set_active(false);
     find.close();
     assert!(!find.revealer.reveals_child());
     assert!(!find.entry.has_css_class("find-miss"));
+    assert!(!find.status.is_visible());
 
     // OSC 9;4 progress reporting via VTE 0.80 termprop-changed signal
     vt.feed(b"\x1b]9;4;1;42\x1b\\");
@@ -510,6 +520,92 @@ fn the_shell_panel_is_shown_or_hidden_per_session_as_you_left_it_there_the_sessi
     a.shell_toggle.set_active(true);
     a.shell_close("a");
     assert_eq!(shell_open(&a), "[]");
+    a.window.destroy();
+}
+
+fn shell_tabs_support_cycling_custom_titles_cwd_inheritance_expand_and_clean_close(e: &Env) {
+    let a = shell_window(e);
+    assert!(!a.shell_tabs.expands_tabs());
+    let sa = a.sessions.borrow().get("a").cloned().unwrap();
+    *a.current.borrow_mut() = Some("a".into());
+    a.shell_toggle.set_sensitive(true);
+    a.shell_sync(Some(&sa));
+    a.shell_toggle.set_active(true);
+    pump();
+
+    let view = a.shells.borrow().get("a").cloned().unwrap();
+    assert_eq!(view.n_pages(), 1);
+    let t1 = a.shell_terms.borrow().iter().find(|t| t.name == "a").cloned().unwrap();
+
+    // Custom tab title persists over CWD updates, while tooltip keeps showing the folder.
+    let sub = e.dir.join("home/subproj");
+    std::fs::create_dir_all(&sub).unwrap();
+    let sub_s = sub.display().to_string();
+    *t1.cwd.borrow_mut() = sub_s.clone();
+    *t1.custom_title.borrow_mut() = Some("dev server".into());
+    a.shell_update_page(&t1);
+    let p1 = t1.page.borrow().clone().unwrap();
+    assert_eq!(p1.title(), "dev server");
+    let tip = p1.tooltip().unwrap_or_default();
+    assert!(tip.contains("subproj"), "{tip}");
+
+    // Opening a new tab inherits the active shell's live folder.
+    a.new_shell();
+    pump();
+    assert_eq!(view.n_pages(), 2);
+    let p2 = view.selected_page().unwrap();
+    assert_ne!(p2, p1);
+    let t2 = a.shell_terms.borrow().iter().find(|t| t.page.borrow().as_ref() == Some(&p2)).cloned().unwrap();
+    assert_eq!(t2.cwd.borrow().as_str(), sub_s.as_str());
+    assert_eq!(p2.title(), "subproj");
+
+    // Cycling tabs wraps around in both directions.
+    a.shell_cycle_tab(1);
+    assert_eq!(view.selected_page(), Some(p1.clone()));
+    a.shell_cycle_tab(-1);
+    assert_eq!(view.selected_page(), Some(p2.clone()));
+
+    // Tab context menu actions reflect each tab's position accurately.
+    let enabled = |name: &str| a.tab_menu_actions.lookup_action(name).is_some_and(|act| act.is_enabled());
+    a.tab_menu_setup(&view, Some(&p1));
+    assert_eq!(
+        (enabled("rename"), enabled("duplicate"), enabled("open-folder"), enabled("move-left"), enabled("move-right"), enabled("close-others")),
+        (true, true, true, false, true, true)
+    );
+    a.tab_menu_setup(&view, Some(&p2));
+    assert_eq!((enabled("move-left"), enabled("move-right"), enabled("close-others")), (true, false, true));
+
+    // Background tab error icon clears once viewed and does not reappear on later title updates,
+    // while the tooltip keeps reporting the last nonzero exit code.
+    t1.last_exit.set(Some(2));
+    t1.unread_error.set(true);
+    a.shell_update_page(&t1);
+    assert!(p1.icon().is_some(), "unseen nonzero exit should show an error icon");
+    view.set_selected_page(&p1);
+    pump();
+    assert!(!t1.unread_error.get());
+    assert!(p1.icon().is_none(), "viewing the tab should clear its unread error icon");
+    view.set_selected_page(&p2);
+    pump();
+    a.shell_update_page(&t1);
+    assert!(p1.icon().is_none(), "error icon must not reappear after already viewed");
+    assert!(p1.tooltip().unwrap_or_default().contains("Last command exited 2"));
+
+    // Expanding shell panel preserves the user's saved shell_height.
+    a.state.borrow_mut().set("shell_height", Value::from(260));
+    a.shell_expand.set_active(true);
+    assert!(a.shell_expanded.get());
+    a.shell_expand.set_active(false);
+    assert!(!a.shell_expanded.get());
+    assert_eq!(a.state.borrow().get("shell_height").and_then(Value::as_i64), Some(260));
+
+    // Archiving a session with a busy shell ends all tabs cleanly without leaving orphans.
+    t1.running.set(true);
+    a.shell_close("a");
+    assert!(a.shell_terms.borrow().iter().all(|t| t.name != "a"));
+    assert!(!a.shells.borrow().contains_key("a"));
+    assert!(a.shell_tabs.view().is_none());
+    assert!(a.tab_menu_page.borrow().is_none());
     a.window.destroy();
 }
 
@@ -975,6 +1071,7 @@ fn main() {
         ("a row's classes are touched only when its state changes ...", a_rows_classes_are_touched_only_when_its_state_changes_so_a_poll_doesnt_restyle_every_row),
         ("the shell panel: a hidden shell ... marks its tab ...", the_shell_panel_a_hidden_shell_that_finishes_a_command_or_rings_marks_its_tab_and_the_button_looking_clears_it),
         ("the shell panel is shown or hidden per session ...", the_shell_panel_is_shown_or_hidden_per_session_as_you_left_it_there_the_sessions_own_focus_stands_on_switching),
+        ("shell tabs support cycling, custom titles, cwd inheritance, expand, and clean close", shell_tabs_support_cycling_custom_titles_cwd_inheritance_expand_and_clean_close),
         ("moving in the sidebar ...", moving_in_the_sidebar_up_and_down_within_its_group_a_group_among_groups_alt_arrows_in_the_list_move_it_the_order_is_kept),
         ("the Inbox's keys ...", the_inboxs_keys_j_and_k_move_x_ticks_p_pastes_into_its_session_u_flips_read_delete_deletes_never_while_typing_in_search),
         ("the launcher looks up the repository's branch names ...", the_launcher_looks_up_the_repositorys_branch_names_when_the_folder_is_chosen_off_the_windows_thread_and_start_uses_them_without_asking_git_again),

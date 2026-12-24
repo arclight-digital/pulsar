@@ -379,6 +379,8 @@ impl Wheel {
             let mut a = tmux(&[]);
             a.extend(cmd);
             effs.push(WheelEff::Spawn(a));
+        } else if mode == "0" && lines > 0 {
+            self.scrolled = false;
         }
         if self.wheel != 0 {
             effs.push(self.ask(pane));

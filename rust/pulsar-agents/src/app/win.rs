@@ -16,7 +16,7 @@ use glib::translate::IntoGlib;
 use gtk::{gdk, gio, glib};
 use gtk4 as gtk;
 use libadwaita as adw;
-use crate::logic::{self, keys, stage_css, terminal_palette, TermKey};
+use crate::logic::{self, keys, stage_css, terminal_palette, PaneFocus, ShellKey, TermKey};
 use crate::model::{self, Eff, Poll, Wheel, WheelEff};
 use pulsar_gui::json::{Dict, Value};
 use pulsar_gui::{
@@ -38,6 +38,8 @@ pub struct Term {
     pub container: gtk::Widget,
     pub find: Rc<TermFind>,
     pub progress: gtk::ProgressBar,
+    pub jump_btn: gtk::Button,
+    pub is_shell: bool,
     pub name: String,
     pub dead: Cell<bool>,
     pub started: i64,
@@ -55,6 +57,9 @@ pub struct Term {
     pub menu_actions: gio::SimpleActionGroup,
     // a shell's
     pub cwd: RefCell<String>,
+    pub custom_title: RefCell<Option<String>>,
+    pub last_exit: Cell<Option<i64>>,
+    pub unread_error: Cell<bool>,
     pub integrated: Cell<bool>,
     pub running: Cell<bool>,
     pub child_pid: Cell<i32>,
@@ -151,6 +156,7 @@ pub struct Agents {
     pub shell_terms: RefCell<Vec<Rc<Term>>>,
     pub shell_stack: gtk::Stack,
     pub shell_tabs: adw::TabBar,
+    pub shell_expand: gtk::ToggleButton,
     pub shell_box: gtk::Box,
     pub paned: gtk::Paned,
     pub status: Rc<StatusBar>,
@@ -160,12 +166,20 @@ pub struct Agents {
     pub compact: Cell<bool>,
     pub toasts: adw::ToastOverlay,
     pub key_toasts: RefCell<HashMap<String, adw::Toast>>,
+    pub zoom_toast: RefCell<Option<adw::Toast>>,
     pub palette_file: Option<PathBuf>,
     pub stage_provider: gtk::CssProvider,
     pub inbox_k: Cell<Option<i64>>,
     pub view_count: Cell<u64>,
     pub shell_syncing: Cell<bool>,
     pub shell_placed: Cell<bool>,
+    pub shell_placing: Cell<bool>,
+    pub shell_paned_h: Cell<i32>,
+    pub shell_expanded: Cell<bool>,
+    pub shell_height_save: RefCell<Option<glib::SourceId>>,
+    pub tab_menu_model: gio::Menu,
+    pub tab_menu_actions: gio::SimpleActionGroup,
+    pub tab_menu_page: RefCell<Option<(adw::TabView, adw::TabPage)>>,
     pub lock_bus: RefCell<Option<gio::DBusConnection>>,
     pub fade_in: adw::TimedAnimation,
     pub font_scale: Cell<f64>,
@@ -398,11 +412,36 @@ impl Agents {
         // panel (a tab view of shells per session: tabs, as an editor's has)
         let shell_stack = gtk::Stack::builder().vexpand(true).hhomogeneous(false).vhomogeneous(false).build();
         let find_shell = gtk::Button::builder().icon_name("edit-find-symbolic").tooltip_text("Find in shell (Ctrl+Alt+F)").css_classes(["flat"]).build();
-        let new_tab = gtk::Button::builder().icon_name("list-add-symbolic").tooltip_text("New shell (Ctrl+Shift+`)").css_classes(["flat"]).build();
+        let new_tab = gtk::Button::builder().icon_name("list-add-symbolic").tooltip_text("New shell tab (Ctrl+Shift+T)").css_classes(["flat"]).build();
+        let shell_expand = gtk::ToggleButton::builder().icon_name("go-up-symbolic").tooltip_text("Expand shell panel").css_classes(["flat"]).build();
+        let hide_shell = gtk::Button::builder().icon_name("window-close-symbolic").tooltip_text("Hide shell panel (Ctrl+`)").css_classes(["flat"]).build();
         let shell_actions = gtk::Box::builder().spacing(2).build();
         shell_actions.append(&find_shell);
         shell_actions.append(&new_tab);
-        let shell_tabs = adw::TabBar::builder().autohide(false).end_action_widget(&shell_actions).css_classes(["shell-tabs"]).build();
+        shell_actions.append(&shell_expand);
+        shell_actions.append(&hide_shell);
+        let shell_tabs = adw::TabBar::builder()
+            .autohide(false)
+            .expand_tabs(false)
+            .end_action_widget(&shell_actions)
+            .css_classes(["shell-tabs"])
+            .build();
+        let tab_menu_model = gio::Menu::new();
+        let tab_sec_edit = gio::Menu::new();
+        tab_sec_edit.append(Some("Rename Tab…"), Some("shelltab.rename"));
+        tab_sec_edit.append(Some("Duplicate Tab"), Some("shelltab.duplicate"));
+        tab_sec_edit.append(Some("Open Folder"), Some("shelltab.open-folder"));
+        tab_menu_model.append_section(None, &tab_sec_edit);
+        let tab_sec_order = gio::Menu::new();
+        tab_sec_order.append(Some("Move Left"), Some("shelltab.move-left"));
+        tab_sec_order.append(Some("Move Right"), Some("shelltab.move-right"));
+        tab_menu_model.append_section(None, &tab_sec_order);
+        let tab_sec_close = gio::Menu::new();
+        tab_sec_close.append(Some("Close Other Tabs"), Some("shelltab.close-others"));
+        tab_sec_close.append(Some("Close Tab"), Some("shelltab.close"));
+        tab_menu_model.append_section(None, &tab_sec_close);
+        let tab_menu_actions = gio::SimpleActionGroup::new();
+        window.insert_action_group("shelltab", Some(&tab_menu_actions));
         let shell_box = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["shell-panel"]).visible(false).build();
         shell_box.append(&shell_tabs);
         shell_box.append(&shell_stack);
@@ -672,6 +711,22 @@ impl Agents {
                 }
             }
         });
+        shell_expand.connect_toggled({
+            let me = me.clone();
+            move |b| {
+                if let Some(a) = me.upgrade() {
+                    a.set_shell_expanded(b.is_active())
+                }
+            }
+        });
+        hide_shell.connect_clicked({
+            let me = me.clone();
+            move |_| {
+                if let Some(a) = me.upgrade() {
+                    a.shell_toggle.set_active(false)
+                }
+            }
+        });
         paned.connect_position_notify({
             let me = me.clone();
             move |_| {
@@ -775,6 +830,7 @@ impl Agents {
             shell_terms: RefCell::new(vec![]),
             shell_stack,
             shell_tabs,
+            shell_expand,
             shell_box,
             paned,
             status,
@@ -784,12 +840,20 @@ impl Agents {
             compact: Cell::new(false),
             toasts,
             key_toasts: RefCell::new(HashMap::new()),
+            zoom_toast: RefCell::new(None),
             palette_file,
             stage_provider,
             inbox_k: Cell::new(None),
             view_count: Cell::new(0),
             shell_syncing: Cell::new(false),
             shell_placed: Cell::new(false),
+            shell_placing: Cell::new(false),
+            shell_paned_h: Cell::new(0),
+            shell_expanded: Cell::new(false),
+            shell_height_save: RefCell::new(None),
+            tab_menu_model,
+            tab_menu_actions,
+            tab_menu_page: RefCell::new(None),
             lock_bus: RefCell::new(None),
             fade_in,
             font_scale: Cell::new(font_scale),
@@ -878,6 +942,25 @@ impl Agents {
                 }
             });
             self.window.add_action(&a);
+        }
+        let tab_actions: Vec<(&str, Box<dyn Fn(&Rc<Agents>)>)> = vec![
+            ("rename", Box::new(|a| a.tab_menu_rename())),
+            ("duplicate", Box::new(|a| a.tab_menu_duplicate())),
+            ("open-folder", Box::new(|a| a.tab_menu_open_folder())),
+            ("move-left", Box::new(|a| a.tab_menu_move(-1))),
+            ("move-right", Box::new(|a| a.tab_menu_move(1))),
+            ("close-others", Box::new(|a| a.tab_menu_close_others())),
+            ("close", Box::new(|a| a.tab_menu_close())),
+        ];
+        for (name, cb) in tab_actions {
+            let a = gio::SimpleAction::new(name, None);
+            let me = self.me.clone();
+            a.connect_activate(move |_, _| {
+                if let Some(w) = me.upgrade() {
+                    cb(&w)
+                }
+            });
+            self.tab_menu_actions.add_action(&a);
         }
         for (action, keys) in [
             ("win.help", vec!["F1"]),
@@ -2206,22 +2289,29 @@ impl Agents {
         let outer = gtk::Box::builder().orientation(gtk::Orientation::Vertical).hexpand(true).vexpand(true).build();
         outer.append(&progress);
         outer.append(&find.revealer);
+        let jump_btn = term::jump_pill(select_all);
+        let term_overlay = gtk::Overlay::builder().hexpand(true).vexpand(true).build();
         if select_all {
             // Shell tabs keep their own 100k scrollback, so attach a vertical scrollbar beside VTE.
             let row = gtk::Box::builder().orientation(gtk::Orientation::Horizontal).hexpand(true).vexpand(true).build();
             let sb = gtk::Scrollbar::new(gtk::Orientation::Vertical, t.vadjustment().as_ref());
             row.append(&t);
             row.append(&sb);
-            outer.append(&row);
+            term_overlay.set_child(Some(&row));
+            term::wire_shell_jump(&t, &jump_btn);
         } else {
-            outer.append(&t);
+            term_overlay.set_child(Some(&t));
         }
+        term_overlay.add_overlay(&jump_btn);
+        outer.append(&term_overlay);
 
-        Rc::new(Term {
+        let term = Rc::new(Term {
             t,
             container: outer.upcast(),
             find,
             progress,
+            jump_btn: jump_btn.clone(),
+            is_shell: select_all,
             name: name.to_string(),
             dead: Cell::new(false),
             started: Agents::now(),
@@ -2237,11 +2327,25 @@ impl Agents {
             pointer: Cell::new((0.0, 0.0)),
             menu_actions,
             cwd: RefCell::new(String::new()),
+            custom_title: RefCell::new(None),
+            last_exit: Cell::new(None),
+            unread_error: Cell::new(false),
             integrated: Cell::new(false),
             running: Cell::new(false),
             child_pid: Cell::new(0),
             page: RefCell::new(None),
-        })
+        });
+        if !select_all {
+            let tt = Rc::downgrade(&term);
+            jump_btn.connect_clicked(move |_| {
+                let Some(t) = tt.upgrade() else { return };
+                t.t.feed_child(logic::WHEEL_KEY_CANCEL);
+                t.wheel.borrow_mut().scrolled = false;
+                t.jump_btn.set_visible(false);
+                t.t.grab_focus();
+            });
+        }
+        term
     }
 
     pub fn terminal(&self, name: &str) -> Rc<Term> {
@@ -2324,9 +2428,33 @@ impl Agents {
     }
 
     fn term_key(&self, k: gdk::Key, state: u32, t: &Rc<Term>) -> bool {
+        let keyval = k.into_glib();
+        if let Some(target) = logic::focus_pane_key(keyval, state) {
+            match target {
+                PaneFocus::Agent => self.focus_agent(),
+                PaneFocus::Shell => self.focus_shell(),
+            }
+            return true;
+        }
+        if t.is_shell {
+            if let Some(sk) = logic::shell_term_key(keyval, state) {
+                match sk {
+                    ShellKey::NewTab => self.new_shell(),
+                    ShellKey::CloseTab => self.shell_close_current(),
+                    ShellKey::NextTab => self.shell_cycle_tab(1),
+                    ShellKey::PrevTab => self.shell_cycle_tab(-1),
+                }
+                return true;
+            }
+        }
         let ch = k.to_unicode().map(|c| c as u32).unwrap_or(0);
         let mut scrolled = t.wheel.borrow().scrolled;
-        let r = logic::term_key(k.into_glib(), ch, state, &mut scrolled);
+        if !t.is_shell && scrolled && logic::scroll_exit_key(keyval, state) {
+            t.wheel.borrow_mut().scrolled = false;
+            t.jump_btn.set_visible(false);
+            return false;
+        }
+        let r = logic::term_key(keyval, ch, state, &mut scrolled);
         t.wheel.borrow_mut().scrolled = scrolled;
         match r {
             TermKey::Shell => {
@@ -2345,10 +2473,13 @@ impl Agents {
                 // atmux_view and drop it when not in copy-mode, just like
                 // remote views with wheel_keys.
                 t.t.feed_child(logic::WHEEL_KEY_CANCEL);
+                t.jump_btn.set_visible(false);
                 false
             }
             TermKey::Copy => {
-                t.t.copy_clipboard_format(vte4::Format::Text);
+                if t.t.has_selection() {
+                    t.t.copy_clipboard_format(vte4::Format::Text);
+                }
                 true
             }
             TermKey::Paste => {
@@ -2419,6 +2550,7 @@ impl Agents {
             t.t.feed_child(&keys);
             if dy < 0.0 {
                 t.wheel.borrow_mut().scrolled = true;
+                t.jump_btn.set_visible(true);
             }
             return true;
         }
@@ -2446,6 +2578,7 @@ impl Agents {
                         if let (Some(a), Some(t)) = (me.upgrade(), tt.upgrade()) {
                             let cell = Agents::cell(&t);
                             let effs = t.wheel.borrow_mut().go(ok, &out, &pane, cell);
+                            t.jump_btn.set_visible(t.wheel.borrow().scrolled);
                             a.wheel_effs(&t, effs);
                         }
                     });
@@ -2464,6 +2597,7 @@ impl Agents {
         let keys = logic::view_wheel_keys(self.sessions.borrow().get(name));
         t.wheel_keys.set(keys);
         t.wheel.borrow_mut().scrolled = false;
+        t.jump_btn.set_visible(false);
         let tag = if remote {
             // the view there is tagged, so this app can mark it hidden there
             // (another app there may share this one's pid: a random part too)
@@ -2500,6 +2634,8 @@ impl Agents {
     fn exited(&self, term: &Rc<Term>) {
         term.dead.set(true);
         term.resuming.set(false);
+        term.wheel.borrow_mut().scrolled = false;
+        term.jump_btn.set_visible(false);
         if self.sessions.borrow().get(&term.name).and_then(|s| s.get_str_t("machine")).is_some() {
             self.poll.borrow_mut().remote_exited(); // perhaps its connection ended: find out now
         }
@@ -2577,12 +2713,22 @@ impl Agents {
     }
 
     pub fn zoom(&self, delta: i32) {
-        let next = logic::zoom_scale(self.font_scale.get(), delta);
+        let prev = self.font_scale.get();
+        let next = logic::zoom_scale(prev, delta);
         self.font_scale.set(next);
         for t in self.all_terminals() {
             t.set_font_scale(next);
         }
         self.remember(&[("font_scale", Value::from(next))]);
+        if (next - prev).abs() > f64::EPSILON || delta == 0 {
+            if let Some(old) = self.zoom_toast.borrow_mut().take() {
+                old.dismiss();
+            }
+            let pct = (next * 100.0).round() as i64;
+            let toast = adw::Toast::builder().title(format!("Zoom {pct}%")).timeout(1).build();
+            self.toasts.add_toast(toast.clone());
+            *self.zoom_toast.borrow_mut() = Some(toast);
+        }
     }
 
     fn apply_fonts(&self) {
@@ -2686,16 +2832,19 @@ impl Agents {
         // shown or hidden per session, kept across restarts
         if let Some(s) = &s {
             let n = s.get_str("name").unwrap_or_default().to_string();
-            let mut st = self.state.borrow_mut();
-            if let Value::Array(opened) = st.entry("shell_open").or_insert(Value::Array(vec![])) {
-                let has = opened.iter().any(|x| x.as_str() == Some(&n));
-                if on && !has {
-                    opened.push(Value::String(n));
-                } else if !on && has {
-                    let i = opened.iter().position(|x| x.as_str() == Some(&n)).unwrap();
-                    opened.remove(i);
+            {
+                let mut st = self.state.borrow_mut();
+                if let Value::Array(opened) = st.entry("shell_open").or_insert(Value::Array(vec![])) {
+                    let has = opened.iter().any(|x| x.as_str() == Some(&n));
+                    if on && !has {
+                        opened.push(Value::String(n));
+                    } else if !on && has {
+                        let i = opened.iter().position(|x| x.as_str() == Some(&n)).unwrap();
+                        opened.remove(i);
+                    }
                 }
             }
+            logic::save_state(&self.state.borrow());
         }
         self.shell_follow(s.as_ref());
         let cur = self.current.borrow().clone();
@@ -2728,9 +2877,14 @@ impl Agents {
             self.shell_start(s);
         }
         self.shell_stack.set_visible_child(&view);
-        self.shell_tabs.set_view(Some(&view));
+        self.set_shell_tab_view(Some(&view));
         if let Some(page) = view.selected_page() {
             page.set_needs_attention(false);
+            if let Some(t) = self.shell_of(&page.child()) {
+                if t.unread_error.replace(false) && !t.running.get() {
+                    page.set_icon(None::<&gio::Icon>);
+                }
+            }
         }
         self.shell_dot_update();
         // its height, as you last dragged it; until it's placed, a position
@@ -2739,12 +2893,39 @@ impl Agents {
         glib::idle_add_local_once(weak!(self.me, a => a.shell_place()));
     }
 
+    /// Switch the shared TabBar's TabView safely.
+    ///
+    /// Works around a libadwaita 1.10.0 use-after-free in `adw-tab-box.c`:
+    /// `adw_tab_box_set_view` frees `TabInfo` structs without skipping/unreffing
+    /// active appear animations, leaving a dangling `TabInfo*` attached to
+    /// `AdwTabBox::unmap`. Unmapping the TabBar first skips and unrefs every
+    /// animation while `TabInfo` is still alive.
+    fn set_shell_tab_view(&self, view: Option<&adw::TabView>) {
+        if self.shell_tabs.view().as_ref() == view {
+            return;
+        }
+        let unmap = self.shell_tabs.is_mapped();
+        if unmap {
+            self.shell_tabs.set_visible(false);
+        }
+        self.shell_tabs.set_view(view);
+        if unmap {
+            self.shell_tabs.set_visible(true);
+        }
+    }
+
     fn shell_view(&self, s: &Value) -> adw::TabView {
         let n = s.get_str("name").unwrap_or_default().to_string();
         if let Some(v) = self.shells.borrow().get(&n) {
             return v.clone();
         }
-        let view = adw::TabView::builder().vexpand(true).build();
+        let view = adw::TabView::builder().vexpand(true).menu_model(&self.tab_menu_model).build();
+        let me = self.me.clone();
+        view.connect_setup_menu(move |v, page| {
+            if let Some(a) = me.upgrade() {
+                a.tab_menu_setup(v, page);
+            }
+        });
         let me = self.me.clone();
         view.connect_close_page(move |v, page| {
             if let Some(a) = me.upgrade() {
@@ -2770,6 +2951,7 @@ impl Agents {
     }
 
     /// Another shell for the session, in its own tab; the panel opens.
+    /// When a shell tab is already open in this session, inherits its current folder.
     pub fn new_shell(&self) {
         let Some(s) = self.current_session() else { return };
         if !self.shell_toggle.is_sensitive() {
@@ -2783,32 +2965,161 @@ impl Agents {
                 return;
             }
         }
-        let t = self.shell_start(&s);
+        let inherit = self
+            .current_shell_term()
+            .map(|t| t.cwd.borrow().clone())
+            .filter(|d| !d.is_empty());
+        let t = self.shell_start_in(&s, inherit.as_deref());
         t.t.grab_focus();
+    }
+
+    fn current_shell_view(&self) -> Option<adw::TabView> {
+        let cur = self.current.borrow().clone()?;
+        self.shells.borrow().get(&cur).cloned()
+    }
+
+    fn current_shell_term(&self) -> Option<Rc<Term>> {
+        let page = self.current_shell_view()?.selected_page()?;
+        self.shell_of(&page.child())
+    }
+
+    /// Focus the active session's agent terminal without closing the shell panel.
+    pub fn focus_agent(&self) {
+        let cur = self.current.borrow().clone();
+        if let Some(t) = cur.and_then(|c| self.terms.borrow().get(&c).cloned()) {
+            if !t.dead.get() {
+                t.t.grab_focus();
+            }
+        }
+    }
+
+    /// Focus the active shell tab, opening the shell panel first if hidden.
+    pub fn focus_shell(&self) {
+        if !self.shell_toggle.is_sensitive() {
+            return;
+        }
+        if !self.shell_toggle.is_active() {
+            self.shell_toggle.set_active(true);
+            return;
+        }
+        if let Some(t) = self.current_shell_term() {
+            t.t.grab_focus();
+        }
+    }
+
+    /// Switch to the next (`delta > 0`) or previous (`delta < 0`) shell tab, wrapping around.
+    pub fn shell_cycle_tab(&self, delta: i32) {
+        let Some(view) = self.current_shell_view() else { return };
+        let n = view.n_pages();
+        if n <= 1 {
+            return;
+        }
+        let cur = view.selected_page().map(|p| view.page_position(&p)).unwrap_or(0);
+        let next = (cur + delta).rem_euclid(n);
+        view.set_selected_page(&view.nth_page(next));
+    }
+
+    /// Close the currently selected shell tab (asking first if a command is running).
+    pub fn shell_close_current(&self) {
+        let Some(view) = self.current_shell_view() else { return };
+        if let Some(page) = view.selected_page() {
+            view.close_page(&page);
+        }
+    }
+
+    fn set_shell_expanded(&self, on: bool) {
+        if self.shell_expanded.get() == on {
+            return;
+        }
+        self.shell_expanded.set(on);
+        self.shell_expand.set_icon_name(if on { "go-down-symbolic" } else { "go-up-symbolic" });
+        self.shell_expand.set_tooltip_text(Some(if on { "Restore shell height" } else { "Expand shell panel" }));
+        if self.shell_box.is_visible() {
+            self.shell_placed.set(false);
+            self.shell_place();
+        }
     }
 
     fn shell_place(&self) {
         let h = self.paned.height();
         if h > 0 {
-            let want = self.state.borrow().get("shell_height").and_then(Value::as_i64).filter(|h| *h != 0).unwrap_or(220) as i32;
-            self.paned.set_position(120.max(h - want.min(h - 120)));
+            self.shell_paned_h.set(h);
+            self.shell_placing.set(true);
+            if self.shell_expanded.get() {
+                let top = 120.max(h / 4);
+                self.paned.set_position(top.min((h - 120).max(120)));
+            } else {
+                let want = self.state.borrow().get("shell_height").and_then(Value::as_i64).filter(|h| *h != 0).unwrap_or(220) as i32;
+                self.paned.set_position(120.max(h - want.min(h - 120)));
+            }
+            self.shell_placing.set(false);
         }
         self.shell_placed.set(true);
     }
 
     fn shell_moved(&self) {
+        if self.shell_placing.get() {
+            return;
+        }
         let h = self.paned.height();
+        let prev_h = self.shell_paned_h.replace(h);
         if self.shell_placed.get() && self.shell_box.is_visible() && h > 0 && self.paned.position() > 0 {
+            if self.shell_expanded.get() {
+                // Window resize shifts position while expanded; only a manual drag
+                // at constant paned height leaves expanded mode.
+                if prev_h != h {
+                    return;
+                }
+                self.shell_expanded.set(false);
+                self.shell_expand.set_active(false);
+                self.shell_expand.set_icon_name("go-up-symbolic");
+                self.shell_expand.set_tooltip_text(Some("Expand shell panel"));
+            }
             let v = 80.max(h - self.paned.position());
             self.state.borrow_mut().set("shell_height", Value::from(v as i64));
+            if let Some(id) = self.shell_height_save.borrow_mut().take() {
+                id.remove();
+            }
+            let me = self.me.clone();
+            let id = glib::timeout_add_local_once(std::time::Duration::from_millis(300), move || {
+                if let Some(a) = me.upgrade() {
+                    *a.shell_height_save.borrow_mut() = None;
+                    logic::save_state(&a.state.borrow());
+                }
+            });
+            *self.shell_height_save.borrow_mut() = Some(id);
         }
     }
 
     /// A new shell in the session's tab view, selected: a login shell in the
     /// session's folder, or on its machine, there.
     pub fn shell_start(&self, s: &Value) -> Rc<Term> {
+        self.shell_start_in(s, None)
+    }
+
+    pub fn shell_start_in(&self, s: &Value, cwd_override: Option<&str>) -> Rc<Term> {
         let view = self.shell_view(s);
-        let (argv, cwd) = model::shell_argv(s);
+        let (mut argv, mut cwd) = model::shell_argv(s);
+        let initial_dir = if let Some(d) = cwd_override.filter(|d| !d.is_empty()) {
+            if s.get_str_t("machine").is_some() {
+                if let Some(i) = argv.iter().position(|a| a == "--dir") {
+                    if i + 1 < argv.len() {
+                        argv[i + 1] = d.to_string();
+                    }
+                } else {
+                    argv.push("--dir".into());
+                    argv.push(d.to_string());
+                }
+                d.to_string()
+            } else if std::path::Path::new(d).is_dir() {
+                cwd = d.to_string();
+                d.to_string()
+            } else {
+                s.get_str("dir").unwrap_or_default().to_string()
+            }
+        } else {
+            s.get_str("dir").unwrap_or_default().to_string()
+        };
         let vt = vte4::Terminal::builder()
             .hexpand(true)
             .vexpand(true)
@@ -2818,7 +3129,7 @@ impl Agents {
             .scrollback_lines(100_000)
             .build();
         let t = self.new_term(s.get_str("name").unwrap_or_default(), vt, true);
-        *t.cwd.borrow_mut() = s.get_str("dir").unwrap_or_default().to_string();
+        *t.cwd.borrow_mut() = initial_dir;
         t.t.add_css_class("shell");
         self.term_keys(&t);
         // Ctrl+Scroll zooms shell terminals just like agent terminals.
@@ -2840,9 +3151,9 @@ impl Agents {
         });
         t.t.add_controller(zoom_scroll);
         let (me, tt) = (self.me.clone(), Rc::downgrade(&t));
-        t.t.connect_child_exited(move |_, _| {
+        t.t.connect_child_exited(move |_, status| {
             if let (Some(a), Some(t)) = (me.upgrade(), tt.upgrade()) {
-                a.shell_exited(&t)
+                a.shell_exited(&t, status)
             }
         });
         let (me, tt) = (self.me.clone(), Rc::downgrade(&t));
@@ -2868,17 +3179,27 @@ impl Agents {
         self.color(&t.t);
         let page = view.append(&t.container);
         *t.page.borrow_mut() = Some(page.clone());
-        let cwd_name = std::path::Path::new(t.cwd.borrow().trim_end_matches('/')).file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
-        page.set_title(if cwd_name.is_empty() { "~" } else { &cwd_name });
+        self.shell_update_page(&t);
         self.shell_terms.borrow_mut().push(t.clone());
         view.set_selected_page(&page);
         // not inside the agents' tmux, and not taken for an agent's pane
         let argv_r: Vec<&str> = argv.iter().map(String::as_str).collect();
         let tt = Rc::downgrade(&t);
         t.t.spawn_async(vte4::PtyFlags::DEFAULT, Some(&cwd), &argv_r, &model::SHELL_ENV, glib::SpawnFlags::SEARCH_PATH, || {}, -1, None::<&gio::Cancellable>, move |res| {
-            if let (Ok(pid), Some(t)) = (res, tt.upgrade()) {
-                if pid.0 > 0 {
-                    t.child_pid.set(pid.0);
+            match res {
+                Ok(pid) => {
+                    if let Some(t) = tt.upgrade() {
+                        if pid.0 > 0 {
+                            t.child_pid.set(pid.0);
+                        }
+                    }
+                }
+                Err(e) => {
+                    if let Some(t) = tt.upgrade() {
+                        t.dead.set(true);
+                        let msg = format!("\r\nCould not start shell: {}\r\n", e.message());
+                        t.t.feed(msg.as_bytes());
+                    }
                 }
             }
         });
@@ -2887,6 +3208,32 @@ impl Agents {
 
     fn shell_of(&self, w: &gtk::Widget) -> Option<Rc<Term>> {
         self.shell_terms.borrow().iter().find(|t| &t.container == w || t.t.upcast_ref::<gtk::Widget>() == w).cloned()
+    }
+
+    fn shell_is_shown(&self, t: &Rc<Term>) -> bool {
+        let view = self.shells.borrow().get(&t.name).cloned();
+        let page = t.page.borrow().clone();
+        self.shell_box.is_visible()
+            && self.current.borrow().as_deref() == Some(&t.name)
+            && view.as_ref().is_some_and(|v| v.selected_page() == page)
+    }
+
+    pub fn shell_update_page(&self, t: &Rc<Term>) {
+        let Some(page) = t.page.borrow().clone() else { return };
+        let title = t.t.termprop_string("xterm.title").0.map(|s| s.to_string()).unwrap_or_default();
+        let cwd = t.cwd.borrow().clone();
+        let custom = t.custom_title.borrow().clone();
+        let running = t.running.get();
+        let last_exit = t.last_exit.get();
+        page.set_title(&logic::shell_tab_label(custom.as_deref(), &title, &cwd));
+        page.set_tooltip(&logic::shell_tab_tooltip(custom.as_deref(), &title, &cwd, running, last_exit));
+        if running {
+            page.set_icon(Some(&gio::ThemedIcon::new("media-playback-start-symbolic")));
+        } else if t.unread_error.get() {
+            page.set_icon(Some(&gio::ThemedIcon::new("dialog-error-symbolic")));
+        } else {
+            page.set_icon(None::<&gio::Icon>);
+        }
     }
 
     /// The tab says where the shell is (or the title it sets); a command
@@ -2905,40 +3252,42 @@ impl Agents {
             }
             // the shell says when commands start and end: only an end counts
             // for the dot; a start without a prompt since is a command running
-            "vte.shell.preexec" | "vte.shell.precmd" => {
+            "vte.shell.preexec" => {
                 t.integrated.set(true);
-                t.running.set(prop == "vte.shell.preexec");
+                t.running.set(true);
+                t.last_exit.set(None);
+                t.unread_error.set(false);
+                self.shell_update_page(t);
+                return;
+            }
+            "vte.shell.precmd" => {
+                t.integrated.set(true);
+                t.running.set(false);
+                self.shell_update_page(t);
                 return;
             }
             "vte.shell.postexec" => {
                 t.integrated.set(true);
                 t.running.set(false);
+                let code = t.t.termprop_int("vte.shell.postexec");
+                t.last_exit.set(code);
+                t.unread_error.set(code.is_some_and(|c| c != 0) && !self.shell_is_shown(t));
                 self.shell_attention(t);
+                self.shell_update_page(t);
                 return;
             }
             _ => {}
         }
-        let title = t.t.termprop_string("xterm.title").0.map(|s| s.to_string()).unwrap_or_default();
-        let cwd = t.cwd.borrow().clone();
-        if let Some(page) = t.page.borrow().as_ref() {
-            page.set_title(&logic::shell_tab_title(&title, &cwd));
-            let tip = if title.is_empty() { cwd.replacen(&text::home_dir(), "~", 1) } else { title };
-            page.set_tooltip(&tip);
-        }
+        self.shell_update_page(t);
     }
 
     /// A shell you can't see did something worth a look: its tab, and the
     /// header's button while the panel is hidden.
     pub fn shell_attention(&self, t: &Rc<Term>) {
-        let view = self.shells.borrow().get(&t.name).cloned();
-        let page = t.page.borrow().clone();
-        let shown = self.shell_box.is_visible()
-            && self.current.borrow().as_deref() == Some(&t.name)
-            && view.as_ref().is_some_and(|v| v.selected_page() == page);
-        if shown || t.dead.get() {
+        if self.shell_is_shown(t) || t.dead.get() {
             return;
         }
-        if let Some(p) = page {
+        if let Some(p) = t.page.borrow().clone() {
             p.set_needs_attention(true);
         }
         self.shell_dot_update();
@@ -2953,10 +3302,188 @@ impl Agents {
     }
 
     fn shell_selected(&self, view: &adw::TabView) {
+        let mut focus_term: Option<Rc<Term>> = None;
+        let visible_here = self.shell_box.is_visible() && self.current_shell_view().as_ref() == Some(view);
         if let Some(page) = view.selected_page() {
             page.set_needs_attention(false);
+            if let Some(t) = self.shell_of(&page.child()) {
+                if visible_here && t.unread_error.replace(false) && !t.running.get() {
+                    page.set_icon(None::<&gio::Icon>);
+                }
+                if visible_here && !self.shell_syncing.get() && !t.find.revealer.reveals_child() {
+                    focus_term = Some(t);
+                }
+            }
         }
         self.shell_dot_update();
+        if let Some(t) = focus_term {
+            let tt = Rc::downgrade(&t);
+            glib::idle_add_local_once(move || {
+                if let Some(t) = tt.upgrade() {
+                    if t.t.is_mapped() && !t.find.revealer.reveals_child() {
+                        t.t.grab_focus();
+                    }
+                }
+            });
+        }
+    }
+
+    pub fn tab_menu_setup(&self, view: &adw::TabView, page: Option<&adw::TabPage>) {
+        *self.tab_menu_page.borrow_mut() = page.map(|p| (view.clone(), p.clone()));
+        let set = |name: &str, on: bool| {
+            if let Some(a) = self.tab_menu_actions.lookup_action(name).and_downcast::<gio::SimpleAction>() {
+                a.set_enabled(on);
+            }
+        };
+        let Some(page) = page else {
+            for a in ["rename", "duplicate", "open-folder", "move-left", "move-right", "close-others", "close"] {
+                set(a, false);
+            }
+            return;
+        };
+        let pos = view.page_position(page);
+        let n = view.n_pages();
+        let local_dir = self.shell_of(&page.child()).is_some_and(|t| {
+            let remote = self.sessions.borrow().get(&t.name).and_then(|s| s.get_str_t("machine")).is_some();
+            !remote && std::path::Path::new(t.cwd.borrow().as_str()).is_dir()
+        });
+        set("rename", true);
+        set("duplicate", true);
+        set("open-folder", local_dir);
+        set("move-left", pos > 0);
+        set("move-right", pos + 1 < n);
+        set("close-others", n > 1);
+        set("close", true);
+    }
+
+    fn tab_menu_rename(&self) {
+        let Some((_, page)) = self.tab_menu_page.borrow().clone() else { return };
+        let Some(t) = self.shell_of(&page.child()) else { return };
+        let entry = gtk::Entry::builder()
+            .text(page.title())
+            .placeholder_text("Leave blank for automatic name")
+            .activates_default(true)
+            .build();
+        let d = adw::AlertDialog::builder()
+            .heading("Rename tab")
+            .body("Enter a label for this shell tab, or clear it to follow the folder again.")
+            .extra_child(&entry)
+            .build();
+        d.add_response("cancel", "Cancel");
+        d.add_response("rename", "Rename");
+        d.set_response_appearance("rename", adw::ResponseAppearance::Suggested);
+        d.set_default_response(Some("rename"));
+        d.set_close_response("cancel");
+        let (me, tt, ent) = (self.me.clone(), Rc::downgrade(&t), entry.clone());
+        d.connect_response(None, move |_, r| {
+            if r != "rename" {
+                return;
+            }
+            if let (Some(a), Some(t)) = (me.upgrade(), tt.upgrade()) {
+                let raw = ent.text().trim().to_string();
+                *t.custom_title.borrow_mut() = (!raw.is_empty()).then_some(raw);
+                a.shell_update_page(&t);
+                t.t.grab_focus();
+            }
+        });
+        d.present(Some(&self.window));
+        let ent_f = entry.clone();
+        glib::idle_add_local_once(move || {
+            ent_f.grab_focus();
+            ent_f.select_region(0, -1);
+        });
+    }
+
+    fn tab_menu_duplicate(&self) {
+        let Some((_, page)) = self.tab_menu_page.borrow().clone() else { return };
+        let Some(t) = self.shell_of(&page.child()) else { return };
+        let Some(s) = self.sessions.borrow().get(&t.name).cloned() else { return };
+        let cwd = t.cwd.borrow().clone();
+        let created = self.shell_start_in(&s, (!cwd.is_empty()).then_some(cwd.as_str()));
+        created.t.grab_focus();
+    }
+
+    fn tab_menu_open_folder(&self) {
+        let Some((_, page)) = self.tab_menu_page.borrow().clone() else { return };
+        let Some(t) = self.shell_of(&page.child()) else { return };
+        let cwd = t.cwd.borrow().clone();
+        if std::path::Path::new(&cwd).is_dir() {
+            let file = gio::File::for_path(&cwd);
+            gtk::FileLauncher::new(Some(&file)).launch(Some(&self.window), None::<&gio::Cancellable>, |_| {});
+        }
+    }
+
+    fn tab_menu_move(&self, delta: i32) {
+        let Some((view, page)) = self.tab_menu_page.borrow().clone() else { return };
+        if delta < 0 {
+            view.reorder_backward(&page);
+        } else {
+            view.reorder_forward(&page);
+        }
+    }
+
+    fn tab_menu_close_others(&self) {
+        let Some((view, keep)) = self.tab_menu_page.borrow().clone() else { return };
+        let others: Vec<adw::TabPage> = (0..view.n_pages())
+            .rev()
+            .map(|k| view.nth_page(k))
+            .filter(|p| p != &keep)
+            .collect();
+        let mut busy: Vec<(adw::TabPage, Option<Rc<Term>>)> = Vec::new();
+        for p in others {
+            let (t, what) = self.shell_busy_what(&p);
+            if what.is_empty() {
+                view.close_page(&p);
+            } else {
+                busy.push((p, t));
+            }
+        }
+        if busy.len() == 1 {
+            view.close_page(&busy[0].0);
+        } else if busy.len() > 1 {
+            let n = busy.len();
+            let d = adw::AlertDialog::builder()
+                .heading(format!("Close {n} running shells?"))
+                .body("Commands are still running in those tabs. Closing them ends those commands.")
+                .build();
+            d.add_response("cancel", "Cancel");
+            d.add_response("close", "Close Shells");
+            d.set_response_appearance("close", adw::ResponseAppearance::Destructive);
+            d.set_default_response(Some("cancel"));
+            d.set_close_response("cancel");
+            let v = view.clone();
+            d.connect_response(None, move |_, r| {
+                if r != "close" {
+                    return;
+                }
+                for (p, t) in &busy {
+                    if let Some(t) = t {
+                        t.dead.set(true);
+                        model::shell_end(t.child_pid.get());
+                    }
+                    v.close_page(p);
+                }
+            });
+            d.present(Some(&self.window));
+        }
+    }
+
+    fn tab_menu_close(&self) {
+        let Some((view, page)) = self.tab_menu_page.borrow().clone() else { return };
+        view.close_page(&page);
+    }
+
+    fn shell_busy_what(&self, page: &adw::TabPage) -> (Option<Rc<Term>>, String) {
+        let t = self.shell_of(&page.child());
+        let what = t
+            .as_ref()
+            .map(|t| {
+                use std::os::fd::AsRawFd;
+                let fd = t.t.pty().map(|p| p.fd().as_raw_fd());
+                model::shell_busy(t.dead.get(), t.child_pid.get(), fd, t.running.get())
+            })
+            .unwrap_or_default();
+        (t, what)
     }
 
     fn shell_ask_close(&self, what: &str, done: Box<dyn Fn(bool)>) {
@@ -2973,13 +3500,7 @@ impl Agents {
     /// A tab closed: its shell ends with it. If it's running something,
     /// you're asked first, and Cancel keeps the tab and what runs in it.
     fn shell_closing(&self, view: &adw::TabView, page: &adw::TabPage) {
-        let t = self.shell_of(&page.child());
-        let what = t.as_ref().map(|t| {
-            use std::os::fd::AsRawFd;
-            let fd = t.t.pty().map(|p| p.fd().as_raw_fd());
-            model::shell_busy(t.dead.get(), t.child_pid.get(), fd, t.running.get())
-        });
-        let what = what.unwrap_or_default();
+        let (t, what) = self.shell_busy_what(page);
         if !what.is_empty() {
             let (v, p, tt) = (view.clone(), page.clone(), t.clone());
             self.shell_ask_close(
@@ -3013,8 +3534,12 @@ impl Agents {
     }
 
     /// exit in a shell closes its tab.
-    fn shell_exited(&self, term: &Rc<Term>) {
+    fn shell_exited(&self, term: &Rc<Term>, status: i32) {
+        let unexpected = !term.dead.get() && status != 0 && monotonic() - term.made < 2.0;
         term.dead.set(true);
+        if unexpected {
+            self.toast("Shell exited before starting", None);
+        }
         let view = self.shells.borrow().get(&term.name).cloned();
         let page = term.page.borrow().clone();
         if let (Some(v), Some(p)) = (view, page) {
@@ -3024,7 +3549,7 @@ impl Agents {
         }
     }
 
-    /// Archiving a session ends its shells.
+    /// Archiving a session ends its shells cleanly without orphaned close dialogs.
     pub fn shell_close(&self, name: &str) {
         {
             let mut st = self.state.borrow_mut();
@@ -3034,12 +3559,23 @@ impl Agents {
                 }
             }
         }
-        let view = self.shells.borrow_mut().remove(name);
-        let Some(view) = view else { return };
-        for k in (0..view.n_pages()).rev() {
-            view.close_page(&view.nth_page(k));
+        logic::save_state(&self.state.borrow());
+        let to_end: Vec<Rc<Term>> = self.shell_terms.borrow().iter().filter(|t| t.name == name).cloned().collect();
+        for t in to_end {
+            t.dead.set(true);
+            model::shell_end(t.child_pid.get());
         }
-        self.shell_stack.remove(&view);
+        self.shell_terms.borrow_mut().retain(|t| t.name != name);
+        if let Some(view) = self.shells.borrow_mut().remove(name) {
+            if self.shell_tabs.view().as_ref() == Some(&view) {
+                self.set_shell_tab_view(None);
+            }
+            if self.tab_menu_page.borrow().as_ref().is_some_and(|(v, _)| v == &view) {
+                *self.tab_menu_page.borrow_mut() = None;
+            }
+            self.shell_stack.remove(&view);
+        }
+        self.shell_dot_update();
     }
 
     pub fn open_in_terminal(&self, name: Option<&str>) {
