@@ -357,3 +357,41 @@ echo "cargo's own words" >&2
     assert_eq!(text(&o.stderr).lines().last(), Some("rust-tests: the build made no test new"));
     assert_eq!(text(&o.stdout), "");
 }
+
+#[test]
+fn a_git_worktree_shares_the_main_checkouts_rust_target() {
+    let t = tmp("worktree-target");
+    let (main, bin) = release_checkout(&t.0);
+    gate_checkout(&main);
+    std::fs::create_dir_all(main.join(".git/worktrees/feat")).unwrap();
+    std::fs::write(main.join(".git/worktrees/feat/commondir"), "../..\n").unwrap();
+
+    let wt = t.0.join("wt-feat");
+    gate_checkout(&wt);
+    std::fs::create_dir_all(wt.join("rust/x")).unwrap();
+    std::fs::write(wt.join("rust/x/a.rs"), "worktree-branch\n").unwrap();
+    std::fs::write(wt.join(".git"), format!("gitdir: {}\n", main.join(".git/worktrees/feat").display())).unwrap();
+
+    let log = t.0.join("podman.log");
+    let tl = tools(&t.0);
+    let with = format!("{}:{}", bin.display(), tl.display());
+    let logs = log.to_str().unwrap();
+
+    // First build from the main checkout lands under main/rust/target.
+    let o1 = run(&main.join("scripts/release-programs"), &[], &with, &[("PODMAN_LOG", logs)]);
+    assert_eq!(o1.status.code(), Some(0), "{}", text(&o1.stderr));
+    let out1 = text(&o1.stdout);
+    let shared_builds = main.join("rust/target/release-programs/builds");
+    assert!(out1.starts_with(&format!("{}/", shared_builds.display())), "{out1}");
+
+    // Second build from the worktree uses main/rust/target (never wt/rust/target)
+    // and keeps the main checkout's recent build alive for concurrent runs.
+    let o2 = run(&wt.join("scripts/release-programs"), &[], &with, &[("PODMAN_LOG", logs)]);
+    assert_eq!(o2.status.code(), Some(0), "{}", text(&o2.stderr));
+    let out2 = text(&o2.stdout);
+    assert!(out2.starts_with(&format!("{}/", shared_builds.display())), "{out2}");
+    assert_ne!(out2, out1);
+    assert!(!wt.join("rust/target").exists(), "worktree created its own rust/target");
+    assert!(Path::new(&out1).exists(), "shared worktree build clobbered active sibling build");
+    assert!(Path::new(&out2).exists());
+}

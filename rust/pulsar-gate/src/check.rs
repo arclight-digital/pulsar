@@ -22,7 +22,9 @@
 //! missing; 1 for a check that failed with a FAIL line here; otherwise the
 //! status of the command that failed (shellcheck's, xmllint's, jq's).
 
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, SystemTime};
 
 use crate::say_err as warn;
 use crate::say_out as echo;
@@ -602,9 +604,11 @@ fn body(homes: &mut Vec<String>) -> R<i32> {
     echo(&format!("release programs: {rust_bin}"));
     let cli = format!("{rust_bin}/pulsar");
 
+    let target_root = crate::target_root(Path::new(&repo));
+
     // Crate-level tests across rust/ and build/pulsar-build/, run in the same
     // pinned toolchain container that Containerfile's rust and pulsar-build
-    // stages run, with persistent incremental caches under rust/target/.
+    // stages run, with persistent incremental caches under the shared target root.
     if std::path::Path::new("rust/Cargo.toml").is_file() {
         say("workspace Rust tests (rust/ and build/pulsar-build)");
         let Some(toolchain) = rust_toolchain() else {
@@ -614,7 +618,7 @@ fn body(homes: &mut Vec<String>) -> R<i32> {
             return fail("FAIL: workspace cargo test needs podman");
         }
         ensure_image(&toolchain)?;
-        let cargo_target = format!("{repo}/rust/target/check-cargo");
+        let cargo_target = target_root.join("check-cargo").to_string_lossy().into_owned();
         std::fs::create_dir_all(&cargo_target).map_err(|e| crate::io_fail(NAME, &cargo_target, &e))?;
         let mut c = proc::command(&[
             "podman",
@@ -636,6 +640,8 @@ fn body(homes: &mut Vec<String>) -> R<i32> {
             "-e",
             "CARGO_TARGET_DIR=/target",
             "-e",
+            "CARGO_PROFILE_DEV_DEBUG=0",
+            "-e",
             "RUST_TEST_THREADS=1",
             "-w",
             "/src",
@@ -652,7 +658,7 @@ fn body(homes: &mut Vec<String>) -> R<i32> {
             return fail("FAIL: workspace cargo test (rust/)");
         }
         if std::path::Path::new("build/pulsar-build/Cargo.toml").is_file() {
-            let pb_target = format!("{repo}/rust/target/check-pulsar-build");
+            let pb_target = target_root.join("check-pulsar-build").to_string_lossy().into_owned();
             std::fs::create_dir_all(&pb_target).map_err(|e| crate::io_fail(NAME, &pb_target, &e))?;
             let mut c = proc::command(&[
                 "podman",
@@ -673,6 +679,8 @@ fn body(homes: &mut Vec<String>) -> R<i32> {
                 "CARGO_HOME=/tmp/cargo",
                 "-e",
                 "CARGO_TARGET_DIR=/target",
+                "-e",
+                "CARGO_PROFILE_DEV_DEBUG=0",
                 "-e",
                 "RUST_TEST_THREADS=1",
                 "-w",
@@ -963,9 +971,300 @@ fn body(homes: &mut Vec<String>) -> R<i32> {
     check_mobile(&repo)?;
 
     record_checked_tree(&repo);
+    prune_target_caches(&target_root);
 
     say("all checks passed");
     Ok(0)
+}
+
+const DEFAULT_TARGET_MAX_GB: u64 = 8;
+const CACHE_MAX_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
+const CACHE_RECENT_GRACE: Duration = Duration::from_secs(10 * 60);
+const KEEP_PER_CRATE: usize = 2;
+
+const MANAGED_CARGO_DIRS: &[&str] = &[
+    "check-cargo",
+    "check-pulsar-build",
+    "release-programs/cargo",
+    "rust-tests/cargo",
+    "pulsar-gate/build",
+    "pulsar-launch/build",
+];
+
+const MANAGED_BUILD_KEY_DIRS: &[&str] = &[
+    "pulsar-launch",
+    "pulsar-gate",
+    "release-programs/builds",
+    "rust-tests/builds",
+];
+
+/// Best-effort cache cleanup after a passing check run so Cargo's hashed
+/// outputs under `rust/target/` cannot grow unbounded across weeks of edits.
+/// Override the size cap in GiB with `PULSAR_TARGET_MAX_GB` (`0` disables).
+fn prune_target_caches(target_root: &Path) {
+    let max_gb = std::env::var("PULSAR_TARGET_MAX_GB")
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .unwrap_or(DEFAULT_TARGET_MAX_GB);
+    let max_bytes = (max_gb > 0).then(|| max_gb.saturating_mul(1024 * 1024 * 1024));
+    prune_target_caches_with(target_root, SystemTime::now(), CACHE_MAX_AGE, CACHE_RECENT_GRACE, KEEP_PER_CRATE, max_bytes);
+}
+
+pub fn prune_target_caches_with(
+    target_root: &Path,
+    now: SystemTime,
+    max_age: Duration,
+    recent_grace: Duration,
+    keep_per_crate: usize,
+    max_bytes: Option<u64>,
+) {
+    let age_of = |t: SystemTime| now.duration_since(t).unwrap_or(Duration::ZERO);
+
+    // 1. Per-crate hash retention + age sweep in each managed Cargo target dir.
+    for rel in MANAGED_CARGO_DIRS {
+        let cdir = target_root.join(rel);
+        if !cdir.is_dir() {
+            continue;
+        }
+        for prof in ["debug", "release"] {
+            let pdir = cdir.join(prof);
+            if !pdir.is_dir() {
+                continue;
+            }
+            // Cargo build-dir layout: build/<crate>/<hash>/
+            if let Ok(crates) = std::fs::read_dir(pdir.join("build")) {
+                for crate_e in crates.flatten() {
+                    if !crate_e.file_type().is_ok_and(|t| t.is_dir()) {
+                        continue;
+                    }
+                    let mut hashes: Vec<(PathBuf, SystemTime)> = std::fs::read_dir(crate_e.path())
+                        .ok()
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                        .map(|e| {
+                            let p = e.path();
+                            let m = shallow_newest_mtime(&p);
+                            (p, m)
+                        })
+                        .collect();
+                    hashes.sort_by(|a, b| b.1.cmp(&a.1));
+                    for (idx, (path, mtime)) in hashes.into_iter().enumerate() {
+                        let age = age_of(mtime);
+                        if age < recent_grace {
+                            continue;
+                        }
+                        if idx >= keep_per_crate || (idx > 0 && age > max_age) {
+                            let _ = std::fs::remove_dir_all(path);
+                        }
+                    }
+                }
+            }
+            // Incremental sessions: incremental/<crate-hash>/s-*
+            if let Ok(inc) = std::fs::read_dir(pdir.join("incremental")) {
+                for crate_e in inc.flatten() {
+                    if !crate_e.file_type().is_ok_and(|t| t.is_dir()) {
+                        continue;
+                    }
+                    let cpath = crate_e.path();
+                    let cmtime = shallow_newest_mtime(&cpath);
+                    let cage = age_of(cmtime);
+                    if cage >= recent_grace && cage > max_age {
+                        let _ = std::fs::remove_dir_all(&cpath);
+                        continue;
+                    }
+                    let mut sessions: Vec<(PathBuf, SystemTime)> = std::fs::read_dir(&cpath)
+                        .ok()
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()) && e.file_name().to_string_lossy().starts_with("s-"))
+                        .map(|e| {
+                            let p = e.path();
+                            let m = shallow_newest_mtime(&p);
+                            (p, m)
+                        })
+                        .collect();
+                    sessions.sort_by(|a, b| b.1.cmp(&a.1));
+                    for (idx, (path, mtime)) in sessions.into_iter().enumerate() {
+                        if idx >= keep_per_crate && age_of(mtime) >= recent_grace {
+                            let _ = std::fs::remove_dir_all(path);
+                        }
+                    }
+                }
+            }
+            // Stale hashed deps files and fingerprint entries older than max_age.
+            if let Ok(deps) = std::fs::read_dir(pdir.join("deps")) {
+                for e in deps.flatten() {
+                    if let Ok(m) = e.metadata() {
+                        if m.is_file() {
+                            let mt = m.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+                            let age = age_of(mt);
+                            if age >= recent_grace && age > max_age {
+                                let _ = std::fs::remove_file(e.path());
+                            }
+                        }
+                    }
+                }
+            }
+            if let Ok(fp) = std::fs::read_dir(pdir.join(".fingerprint")) {
+                for e in fp.flatten() {
+                    if e.file_type().is_ok_and(|t| t.is_dir()) {
+                        let p = e.path();
+                        let age = age_of(shallow_newest_mtime(&p));
+                        if age >= recent_grace && age > max_age {
+                            let _ = std::fs::remove_dir_all(p);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Sweep old 16-hex hash-keyed binary dirs kept around from worktree runs.
+    for rel in MANAGED_BUILD_KEY_DIRS {
+        let dir = target_root.join(rel);
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        let mut keys: Vec<(PathBuf, SystemTime)> = rd
+            .flatten()
+            .filter(|e| {
+                let name = e.file_name();
+                let s = name.to_string_lossy();
+                e.file_type().is_ok_and(|t| t.is_dir()) && s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit())
+            })
+            .map(|e| {
+                let p = e.path();
+                let m = shallow_newest_mtime(&p);
+                (p, m)
+            })
+            .collect();
+        keys.sort_by(|a, b| b.1.cmp(&a.1));
+        for (idx, (path, mtime)) in keys.into_iter().enumerate() {
+            let age = age_of(mtime);
+            if idx == 0 || age < recent_grace {
+                continue;
+            }
+            if age > max_age {
+                let _ = std::fs::remove_dir_all(path);
+            }
+        }
+    }
+
+    // 3. Enforce hard size cap across managed Cargo caches.
+    let Some(cap) = max_bytes else { return };
+    let mut total: u64 = MANAGED_CARGO_DIRS.iter().map(|rel| dir_size(&target_root.join(rel))).sum();
+    if total <= cap {
+        return;
+    }
+
+    // First drop check incremental dirs (fastest to regenerate, often multi-GB).
+    for rel in ["check-cargo", "check-pulsar-build"] {
+        for prof in ["debug", "release"] {
+            let inc = target_root.join(rel).join(prof).join("incremental");
+            if inc.is_dir() {
+                let sz = dir_size(&inc);
+                if std::fs::remove_dir_all(&inc).is_ok() {
+                    total = total.saturating_sub(sz);
+                }
+            }
+        }
+        if total <= cap {
+            return;
+        }
+    }
+
+    // Next evict oldest per-crate hash dirs older than recent_grace.
+    let mut victims: Vec<(PathBuf, SystemTime, u64)> = Vec::new();
+    for rel in MANAGED_CARGO_DIRS {
+        for prof in ["debug", "release"] {
+            let bdir = target_root.join(rel).join(prof).join("build");
+            let Ok(crates) = std::fs::read_dir(&bdir) else { continue };
+            for ce in crates.flatten() {
+                if !ce.file_type().is_ok_and(|t| t.is_dir()) {
+                    continue;
+                }
+                let Ok(hashes) = std::fs::read_dir(ce.path()) else { continue };
+                for he in hashes.flatten() {
+                    if !he.file_type().is_ok_and(|t| t.is_dir()) {
+                        continue;
+                    }
+                    let p = he.path();
+                    let mt = shallow_newest_mtime(&p);
+                    if age_of(mt) >= recent_grace {
+                        victims.push((p.clone(), mt, dir_size(&p)));
+                    }
+                }
+            }
+        }
+    }
+    victims.sort_by(|a, b| a.1.cmp(&b.1));
+    for (path, _, sz) in victims {
+        if total <= cap {
+            return;
+        }
+        if std::fs::remove_dir_all(&path).is_ok() {
+            total = total.saturating_sub(sz);
+        }
+    }
+
+    // Last resort: clear check-cargo/check-pulsar-build test dirs (rebuilt next check).
+    if total > cap {
+        for rel in ["check-cargo", "check-pulsar-build"] {
+            let d = target_root.join(rel).join("debug");
+            if d.is_dir() {
+                let sz = dir_size(&d);
+                if std::fs::remove_dir_all(&d).is_ok() {
+                    total = total.saturating_sub(sz);
+                }
+            }
+            if total <= cap {
+                return;
+            }
+        }
+    }
+}
+
+fn shallow_newest_mtime(dir: &Path) -> SystemTime {
+    let mut best = std::fs::metadata(dir).and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
+    let bump = |best: &mut SystemTime, p: &Path| {
+        if let Ok(mt) = std::fs::metadata(p).and_then(|m| m.modified()) {
+            if mt > *best {
+                *best = mt;
+            }
+        }
+    };
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            bump(&mut best, &p);
+            if e.file_name() == "out" && e.file_type().is_ok_and(|t| t.is_dir()) {
+                if let Ok(ord) = std::fs::read_dir(&p) {
+                    for oe in ord.flatten() {
+                        bump(&mut best, &oe.path());
+                    }
+                }
+            }
+        }
+    }
+    best
+}
+
+fn dir_size(path: &Path) -> u64 {
+    let Ok(meta) = std::fs::symlink_metadata(path) else { return 0 };
+    if meta.file_type().is_symlink() {
+        return 0;
+    }
+    if meta.is_file() {
+        return meta.len();
+    }
+    let mut sum = 0u64;
+    if let Ok(rd) = std::fs::read_dir(path) {
+        for e in rd.flatten() {
+            sum = sum.saturating_add(dir_size(&e.path()));
+        }
+    }
+    sum
 }
 
 /// Mobile app static analysis and tests, pinned to the exact Flutter version in
@@ -1066,6 +1365,12 @@ fn check_mobile(repo: &str) -> R<()> {
         let mut c = Command::new(bin);
         c.args(args)
             .current_dir(&mobile_dir)
+            // Strip git hook vars (GIT_DIR etc. from pre-push) so flutter's
+            // internal git calls inspect its own SDK repo, not this checkout.
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .env_remove("GIT_PREFIX")
             .env("PUB_CACHE", &pub_cache)
             .env("FLUTTER_SUPPRESS_ANALYTICS", "true")
             .env("CI", "true")

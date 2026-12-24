@@ -27,6 +27,20 @@ if [ -z "${launch}" ]; then
     find Cargo.toml Cargo.lock .cargo pulsar-launch -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum
   } | sha256sum | cut -c1-16)
   out=${repo}/rust/target
+  if [ -f "${repo}/.git" ]; then
+    gitdir=$(sed -n 's/^gitdir:[[:space:]]*//p' "${repo}/.git" | head -n 1)
+    case "${gitdir}" in /*) ;; ?*) gitdir="${repo}/${gitdir}" ;; esac
+    if [ -n "${gitdir}" ] && [ -f "${gitdir}/commondir" ]; then
+      common=$(head -n 1 "${gitdir}/commondir")
+      case "${common}" in /*) ;; ?*) common="${gitdir}/${common}" ;; esac
+      if [ -d "${common}" ]; then
+        common=$(cd -P "${common}" && pwd)
+        if [ "${common##*/}" = ".git" ] && [ -f "${common%/.git}/rust/Cargo.toml" ]; then
+          out="${common%/.git}/rust/target"
+        fi
+      fi
+    fi
+  fi
   launch=${out}/pulsar-launch/${key}/pulsar-launch
   if [ ! -x "${launch}" ]; then
     if ! command -v podman >/dev/null; then

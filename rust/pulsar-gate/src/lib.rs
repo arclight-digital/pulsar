@@ -139,6 +139,51 @@ pub fn default_repo() -> String {
     }
 }
 
+/// The shared `rust/target` root: for a git worktree (`.git` file pointing at
+/// `<main>/.git/worktrees/<name>` whose `commondir` leads to `<main>/.git`
+/// beside `rust/Cargo.toml`), returns `<main>/rust/target` so worktrees share
+/// one warm build cache instead of duplicating gigabytes of Cargo outputs.
+/// Otherwise returns `<repo>/rust/target`.
+pub fn target_root(repo: &Path) -> PathBuf {
+    if let Some(shared) = shared_worktree_target(repo) {
+        return shared;
+    }
+    repo.join("rust/target")
+}
+
+fn shared_worktree_target(repo: &Path) -> Option<PathBuf> {
+    let dot_git = repo.join(".git");
+    if !std::fs::metadata(&dot_git).is_ok_and(|m| m.is_file()) {
+        return None;
+    }
+    let text = std::fs::read_to_string(&dot_git).ok()?;
+    let raw_gitdir = text.lines().find_map(|l| l.strip_prefix("gitdir:")).map(str::trim)?;
+    if raw_gitdir.is_empty() {
+        return None;
+    }
+    let gitdir = if Path::new(raw_gitdir).is_absolute() {
+        PathBuf::from(raw_gitdir)
+    } else {
+        repo.join(raw_gitdir)
+    };
+    let raw_common = std::fs::read_to_string(gitdir.join("commondir")).ok()?;
+    let raw_common = raw_common.lines().next().map(str::trim)?;
+    if raw_common.is_empty() {
+        return None;
+    }
+    let common = if Path::new(raw_common).is_absolute() {
+        PathBuf::from(raw_common)
+    } else {
+        gitdir.join(raw_common)
+    };
+    let common = std::fs::canonicalize(common).ok()?;
+    if common.file_name() != Some(std::ffi::OsStr::new(".git")) {
+        return None;
+    }
+    let main_repo = common.parent()?;
+    main_repo.join("rust/Cargo.toml").is_file().then(|| main_repo.join("rust/target"))
+}
+
 /// --repo DIR, else the checkout: the folder itself, links followed. One
 /// that isn't there is an error.
 pub fn repo_dir(prog: &str, given: Option<&str>) -> R<String> {

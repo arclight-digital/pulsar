@@ -50,6 +50,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{exit, Command, Stdio};
+use std::time::{Duration, SystemTime};
 
 // SIGPIPE as it was when this started, before Rust's runtime ignores it. A
 // shell's exec keeps a signal that was ignored on entry ignored (systemd's
@@ -289,7 +290,9 @@ fn gate_build(repo: &Path) -> Result<PathBuf, String> {
     text.push(b'\n');
     text.extend(sha256sum(&rust, &files)?);
     let key = sha256_of(&text)?;
-    let out = rust.join("target");
+    let shared = shared_worktree_target(repo);
+    let is_shared = shared.is_some() || repo.join(".git/worktrees").is_dir();
+    let out = shared.unwrap_or_else(|| rust.join("target"));
     let dir = out.join("pulsar-gate").join(&key[..16]);
     let bin = dir.join("pulsar-gate");
     if is_executable(&bin) {
@@ -326,11 +329,13 @@ fn gate_build(repo: &Path) -> Result<PathBuf, String> {
     std::fs::copy(build.join("release/pulsar-gate"), &part)
         .and_then(|_| std::fs::rename(&part, &bin))
         .map_err(|e| format!("cannot put the build at {}: {e}", bin.display()))?;
-    // the builds of other keys go; cargo's own output stays, for the next
+    // the builds of other keys go; cargo's own output stays, for the next.
+    // In a shared worktree target, keep other keys used within the last hour
+    // so a sibling worktree running concurrently does not lose its binary.
     if let Ok(rd) = std::fs::read_dir(out.join("pulsar-gate")) {
         for e in rd.flatten() {
             let n = e.file_name();
-            if n.len() == 16 && n.as_bytes() != &key.as_bytes()[..16] {
+            if n.len() == 16 && n.as_bytes() != &key.as_bytes()[..16] && (!is_shared || older_than(&e.path(), SHARED_KEEP)) {
                 let _ = std::fs::remove_dir_all(e.path());
             }
         }
@@ -390,7 +395,9 @@ fn kept_build(
     let mut text = format!("{toolchain}\n").into_bytes();
     text.extend(sha256sum(&rust, &files)?);
     let key = sha256_of(&text)?;
-    let cache = rust.join("target").join(what);
+    let shared = shared_worktree_target(repo);
+    let is_shared = shared.is_some() || repo.join(".git/worktrees").is_dir();
+    let cache = shared.unwrap_or_else(|| rust.join("target")).join(what);
     let out = cache.join("builds").join(&key[..16]);
     if out.join(".complete").is_file() {
         return Ok(out);
@@ -434,17 +441,69 @@ fn kept_build(
     if std::fs::rename(&tmp.0, &out).is_err() && !out.join(".complete").is_file() {
         return Err(format!("cannot put the build at {}", out.display()));
     }
-    // Builds of older sources are never run again.
+    // Builds of older sources are never run again. In a shared worktree
+    // target, keep other builds from the last hour so a concurrent sibling
+    // worktree does not lose binaries mid-test.
     if let Ok(rd) = std::fs::read_dir(cache.join("builds")) {
         for e in rd.flatten() {
             let n = e.file_name();
             let s = n.to_string_lossy();
-            if s != key[..16] && !s.starts_with(".new.") && e.file_type().is_ok_and(|t| t.is_dir()) {
+            if s != key[..16]
+                && !s.starts_with(".new.")
+                && e.file_type().is_ok_and(|t| t.is_dir())
+                && (!is_shared || older_than(&e.path(), SHARED_KEEP))
+            {
                 let _ = std::fs::remove_dir_all(e.path());
             }
         }
     }
     Ok(out)
+}
+
+const SHARED_KEEP: Duration = Duration::from_secs(3600);
+
+fn older_than(path: &Path, age: Duration) -> bool {
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| SystemTime::now().duration_since(t).ok())
+        .is_some_and(|d| d >= age)
+}
+
+/// For a git worktree (`.git` file -> `gitdir` -> `commondir` -> `<main>/.git`
+/// beside `rust/Cargo.toml`), returns `<main>/rust/target` so worktrees share
+/// one warm build cache instead of duplicating gigabytes of Cargo outputs.
+fn shared_worktree_target(repo: &Path) -> Option<PathBuf> {
+    let dot_git = repo.join(".git");
+    if !std::fs::metadata(&dot_git).is_ok_and(|m| m.is_file()) {
+        return None;
+    }
+    let text = std::fs::read_to_string(&dot_git).ok()?;
+    let raw_gitdir = text.lines().find_map(|l| l.strip_prefix("gitdir:")).map(str::trim)?;
+    if raw_gitdir.is_empty() {
+        return None;
+    }
+    let gitdir = if Path::new(raw_gitdir).is_absolute() {
+        PathBuf::from(raw_gitdir)
+    } else {
+        repo.join(raw_gitdir)
+    };
+    let raw_common = std::fs::read_to_string(gitdir.join("commondir")).ok()?;
+    let raw_common = raw_common.lines().next().map(str::trim)?;
+    if raw_common.is_empty() {
+        return None;
+    }
+    let common = if Path::new(raw_common).is_absolute() {
+        PathBuf::from(raw_common)
+    } else {
+        gitdir.join(raw_common)
+    };
+    let common = std::fs::canonicalize(common).ok()?;
+    if common.file_name() != Some(OsStr::new(".git")) {
+        return None;
+    }
+    let main_repo = common.parent()?;
+    main_repo.join("rust/Cargo.toml").is_file().then(|| main_repo.join("rust/target"))
 }
 
 /// The two cargo builds, each in a container of the toolchain with the

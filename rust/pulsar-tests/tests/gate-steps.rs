@@ -897,6 +897,25 @@ echo "cargo's own words"
     let o = run(cmd(&c.join("nopodman"), &entry).arg("--promote"));
     assert!(o.status == 0 && o.output == format!("launched {} --promote", entry.display()), "{}", o.output);
 
+    // a git worktree pointing at this checkout reuses its shared rust/target
+    // without invoking podman or creating a second rust/target in the worktree
+    let wt = e.t.join("wt");
+    for d in ["scripts", "rust/pulsar-launch/src", "rust/.cargo"] {
+        std::fs::create_dir_all(wt.join(d)).expect("mkdir");
+    }
+    std::fs::create_dir_all(real.join(".git/worktrees/wt")).expect("mkdir");
+    write(&real.join(".git/worktrees/wt/commondir"), "../..\n");
+    write(&wt.join(".git"), &format!("gitdir: {}\n", real.join(".git/worktrees/wt").display()));
+    std::fs::copy(repo().join("scripts/launch"), wt.join("scripts/launch")).expect("copy");
+    std::os::unix::fs::symlink("launch", wt.join("scripts/nightly.sh")).expect("ln");
+    for rel in ["Containerfile", "rust/Cargo.toml", "rust/Cargo.lock", "rust/pulsar-launch/src/main.rs"] {
+        std::fs::copy(real.join(rel), wt.join(rel)).expect("copy");
+    }
+    let wt_entry = wt.join("scripts/nightly.sh");
+    let o = run(cmd(&c.join("nopodman"), &wt_entry).arg("--check"));
+    assert!(o.status == 0 && o.output == format!("launched {} --check", wt_entry.display()), "{}", o.output);
+    assert!(!wt.join("rust/target").exists(), "worktree should share main checkout's rust/target");
+
     // a failed build: status 2, and why
     write(&c.join("rust/pulsar-launch/src/main.rs"), "fn main() { }\n");
     write_exec(&c.join("bin/podman"), "#!/bin/sh\nexit 1\n");
@@ -1541,6 +1560,7 @@ fn check_every_check_in_order() {
     assert_eq!(lines[6], "podman image exists example.invalid/toolchain@sha256:1");
     assert!(
         lines[7].contains(&format!("-v {repo}/rust:/src:ro"))
+            && lines[7].contains("-e CARGO_PROFILE_DEV_DEBUG=0")
             && lines[7].contains("-e RUST_TEST_THREADS=1")
             && lines[7].ends_with("timeout 1200 cargo test --offline --locked"),
         "{}",
@@ -1548,6 +1568,7 @@ fn check_every_check_in_order() {
     );
     assert!(
         lines[8].contains(&format!("-v {repo}/build/pulsar-build:/src:ro"))
+            && lines[8].contains("-e CARGO_PROFILE_DEV_DEBUG=0")
             && lines[8].contains("-e RUST_TEST_THREADS=1")
             && lines[8].ends_with("cargo test --offline --locked"),
         "{}",
@@ -1966,13 +1987,29 @@ fn check_mobile_verifies_flutter_version_pin_and_runs_analyze_and_test() {
     assert!(err.contains("FLUTTER_VERSION: \"3.50.3\""), "{err}");
     assert!(!t.p("mobile-calls").exists());
 
-    // Matching pin runs pub get, dart analyze, and flutter test in order.
+    // Matching pin runs pub get, dart analyze, and flutter test in order,
+    // stripping inherited GIT_DIR/GIT_WORK_TREE from pre-push hooks so flutter
+    // resolves its own SDK version from its cached repo.
     t.write("repo/.github/workflows/mobile-release.yml", "env:\n  FLUTTER_VERSION: \"3.50.3\"\n");
-    let (rc, out, err) = check(&t, &[("XDG_CACHE_HOME", &cache_s)]);
+    t.write(
+        "xdg-cache/pulsar/flutter/3.50.3/bin/flutter",
+        "#!/bin/sh\necho \"flutter $* GIT_DIR=${GIT_DIR:-unset} GIT_WORK_TREE=${GIT_WORK_TREE:-unset}\" >> \"$T/mobile-calls\"\nexit \"${FLUTTER_RC:-0}\"\n",
+    );
+    t.chmod_x("xdg-cache/pulsar/flutter/3.50.3/bin/flutter");
+    let git_dir = t.s("repo/.git");
+    let work_tree = t.s("repo");
+    let (rc, out, err) = check(
+        &t,
+        &[
+            ("XDG_CACHE_HOME", &cache_s),
+            ("GIT_DIR", &git_dir),
+            ("GIT_WORK_TREE", &work_tree),
+        ],
+    );
     assert_eq!(rc, 0, "{out}{err}");
     assert_eq!(
         t.read("mobile-calls"),
-        "flutter pub get\ndart analyze --fatal-infos --fatal-warnings\nflutter test --no-pub\n"
+        "flutter pub get GIT_DIR=unset GIT_WORK_TREE=unset\ndart analyze --fatal-infos --fatal-warnings\nflutter test --no-pub GIT_DIR=unset GIT_WORK_TREE=unset\n"
     );
 
     // An analyzer failure stops check.sh immediately without running tests.
@@ -1981,7 +2018,7 @@ fn check_mobile_verifies_flutter_version_pin_and_runs_analyze_and_test() {
     assert_eq!(rc, 1, "{err}");
     assert_eq!(
         t.read("mobile-calls"),
-        "flutter pub get\ndart analyze --fatal-infos --fatal-warnings\n"
+        "flutter pub get GIT_DIR=unset GIT_WORK_TREE=unset\ndart analyze --fatal-infos --fatal-warnings\n"
     );
 
     // Cold cache downloads with curl retries, extracts with --no-same-owner,
