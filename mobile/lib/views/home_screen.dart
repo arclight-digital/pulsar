@@ -9,6 +9,7 @@ import 'global_inbox_view.dart';
 import 'host_editor_sheet.dart';
 import 'new_session_sheet.dart';
 import 'session_detail_screen.dart';
+import 'theme_picker_sheet.dart';
 
 class HomeScreen extends StatefulWidget {
   final AppState appState;
@@ -643,8 +644,18 @@ class _HomeScreenState extends State<HomeScreen> {
                 icon: Icon(Icons.archive_outlined, size: 19, color: c.dim),
               ),
             ),
-            const SizedBox(height: 6),
           ],
+          Tooltip(
+            message: 'Themes',
+            child: IconButton(
+              onPressed: () {
+                PulsarHaptics.selection();
+                showThemePicker(context, state);
+              },
+              icon: Icon(Icons.palette_outlined, size: 19, color: c.dim),
+            ),
+          ),
+          const SizedBox(height: 6),
         ],
       ),
     );
@@ -739,44 +750,26 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                   ),
                 ),
-                PopupMenuButton<ThemeMode>(
-                  tooltip: 'Appearance',
+                IconButton(
+                  key: const ValueKey('sidebar-theme-button'),
+                  tooltip: 'Themes',
+                  visualDensity: VisualDensity.compact,
+                  style: const ButtonStyle(
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  constraints: BoxConstraints(
+                    minWidth: isWide ? 32 : 34,
+                    minHeight: 36,
+                  ),
                   padding: EdgeInsets.zero,
-                  onSelected: (mode) {
+                  onPressed: () {
                     PulsarHaptics.selection();
-                    state.setThemeMode(mode);
+                    showThemePicker(context, state);
                   },
-                  itemBuilder: (_) => [
-                    CheckedPopupMenuItem(
-                      value: ThemeMode.system,
-                      checked: state.themeMode == ThemeMode.system,
-                      child: const Text('System'),
-                    ),
-                    CheckedPopupMenuItem(
-                      value: ThemeMode.dark,
-                      checked: state.themeMode == ThemeMode.dark,
-                      child: const Text('Dark'),
-                    ),
-                    CheckedPopupMenuItem(
-                      value: ThemeMode.light,
-                      checked: state.themeMode == ThemeMode.light,
-                      child: const Text('Light'),
-                    ),
-                  ],
-                  child: SizedBox(
-                    width: isWide ? 32 : 34,
-                    height: 36,
-                    child: Center(
-                      child: Icon(
-                        switch (state.themeMode) {
-                          ThemeMode.dark => Icons.dark_mode_outlined,
-                          ThemeMode.light => Icons.light_mode_outlined,
-                          ThemeMode.system => Icons.contrast,
-                        },
-                        size: isWide ? 19 : 21,
-                        color: c.dim,
-                      ),
-                    ),
+                  icon: Icon(
+                    Icons.palette_outlined,
+                    size: isWide ? 19 : 21,
+                    color: c.dim,
                   ),
                 ),
                 PopupMenuButton<String>(

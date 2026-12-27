@@ -177,4 +177,46 @@ void main() {
 
     state.dispose();
   });
+
+  testWidgets('Phone Themes bottom sheet fits 390px at 1.4x text scale and switches theme',
+      (tester) async {
+    final state = AppState();
+    state.selectHost(HostConfig.demo.id);
+    await state.refresh();
+
+    await tester.pumpWidget(
+      ListenableBuilder(
+        listenable: state,
+        builder: (_, __) => MaterialApp(
+          themeMode: state.effectiveThemeMode,
+          theme: PulsarTheme.build(Brightness.light, themeId: state.themeId),
+          darkTheme: PulsarTheme.build(Brightness.dark, themeId: state.themeId),
+          home: MediaQuery(
+            data: const MediaQueryData(
+              size: Size(390, 844),
+              textScaler: TextScaler.linear(1.4),
+            ),
+            child: HomeScreen(
+              appState: state,
+              onConsumedPairCode: () {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('sidebar-theme-button')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('pulsar-theme-picker')), findsOneWidget);
+    expect(find.byType(Dialog), findsNothing);
+    expect(find.text('Themes'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('theme-card-pulsar-holo')));
+    await tester.pumpAndSettle();
+    expect(state.themeId, 'pulsar-holo');
+
+    state.dispose();
+  });
 }

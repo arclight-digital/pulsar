@@ -12,6 +12,8 @@ class AppState extends ChangeNotifier {
   static const _hostsPrefsKey = 'pulsar.mobile.hosts.v1';
   static const _demoModePrefsKey = 'pulsar.mobile.demoMode.v1';
   static const _fontSizePrefsKey = 'pulsar.mobile.terminal.fontSize';
+  static const _smartTypingPrefsKey = 'pulsar.mobile.terminal.smartTyping';
+  static const _themeIdPrefsKey = 'pulsar.mobile.themeId';
   static const _themeModePrefsKey = 'pulsar.mobile.themeMode';
   static const _collapsedProjectsPrefsKey = 'pulsar.mobile.collapsedProjects.v1';
   static const _sidebarCompactPrefsKey = 'pulsar.mobile.sidebarCompact';
@@ -51,6 +53,8 @@ class AppState extends ChangeNotifier {
   String? _toastMessage;
   bool _toastIsError = false;
   double _terminalFontSize = 13.0;
+  bool _smartTyping = true;
+  String _themeId = PulsarThemeCatalog.defaultId;
   ThemeMode _themeMode = ThemeMode.system;
   Timer? _toastTimer;
   Timer? _pollTimer;
@@ -71,7 +75,11 @@ class AppState extends ChangeNotifier {
   String? get toastMessage => _toastMessage;
   bool get toastIsError => _toastIsError;
   double get terminalFontSize => _terminalFontSize;
+  bool get smartTyping => _smartTyping;
+  String get themeId => _themeId;
+  PulsarThemeDefinition get activeTheme => PulsarThemeCatalog.byId(_themeId);
   ThemeMode get themeMode => _themeMode;
+  ThemeMode get effectiveThemeMode => activeTheme.effectiveThemeMode(_themeMode);
 
   bool get sidebarCompact => _sidebarCompact;
   bool get touchKeysCollapsed => _touchKeysCollapsed;
@@ -189,6 +197,8 @@ class AppState extends ChangeNotifier {
     }
     _terminalFontSize =
         (prefs.getDouble(_fontSizePrefsKey) ?? 13.0).clamp(10.0, 19.0);
+    _smartTyping = prefs.getBool(_smartTypingPrefsKey) ?? true;
+    _themeId = PulsarThemeCatalog.byId(prefs.getString(_themeIdPrefsKey)).id;
     _themeMode = switch (prefs.getString(_themeModePrefsKey)) {
       'dark' => ThemeMode.dark,
       'light' => ThemeMode.light,
@@ -411,6 +421,25 @@ class AppState extends ChangeNotifier {
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setDouble(_fontSizePrefsKey, clamped);
+  }
+
+  Future<void> setSmartTyping(bool enabled) async {
+    if (_smartTyping == enabled) return;
+    _smartTyping = enabled;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_smartTypingPrefsKey, enabled);
+  }
+
+  Future<void> toggleSmartTyping() => setSmartTyping(!_smartTyping);
+
+  Future<void> setThemeId(String id) async {
+    final normalized = PulsarThemeCatalog.byId(id).id;
+    if (_themeId == normalized) return;
+    _themeId = normalized;
+    notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_themeIdPrefsKey, normalized);
   }
 
   Future<void> setThemeMode(ThemeMode mode) async {

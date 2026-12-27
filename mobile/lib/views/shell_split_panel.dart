@@ -65,21 +65,19 @@ class _ShellSplitPanelState extends State<ShellSplitPanel> {
 
   @override
   Widget build(BuildContext context) {
-    const c = PulsarColors.dark;
+    final c = PulsarColors.of(context);
     final folderLabel = _directory
             .split('/')
             .where((p) => p.isNotEmpty)
             .lastOrNull ??
         '~';
 
-    return Theme(
-      data: PulsarTheme.build(Brightness.dark),
-      child: SizedBox(
-        key: const ValueKey('pulsar-shell-split'),
-        height: widget.height,
-        child: ColoredBox(
-          color: PulsarColors.terminalBackground,
-          child: Column(
+    return SizedBox(
+      key: const ValueKey('pulsar-shell-split'),
+      height: widget.height,
+      child: ColoredBox(
+        color: c.terminalTheme.background,
+        child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               // Draggable vertical resize handle
@@ -214,7 +212,7 @@ class _ShellSplitPanelState extends State<ShellSplitPanel> {
                     return TerminalView(
                       _entry.bridge.terminal,
                       focusNode: _entry.bridge.focusNode,
-                      theme: PulsarColors.terminalTheme,
+                      theme: c.terminalTheme,
                       textStyle: TerminalStyle(
                         fontFamily: PulsarFonts.mono,
                         fontSize: widget.appState.terminalFontSize,
@@ -233,7 +231,6 @@ class _ShellSplitPanelState extends State<ShellSplitPanel> {
             ],
           ),
         ),
-      ),
-    );
+      );
   }
 }

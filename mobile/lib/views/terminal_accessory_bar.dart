@@ -51,7 +51,7 @@ class _TerminalAccessoryBarState extends State<TerminalAccessoryBar>
 
   @override
   Widget build(BuildContext context) {
-    const c = PulsarColors.dark;
+    final c = PulsarColors.of(context);
     final osKeyboardVisible = _isOsKeyboardVisible(context);
     final isApple = Theme.of(context).platform == TargetPlatform.iOS ||
         Theme.of(context).platform == TargetPlatform.macOS;
@@ -59,11 +59,9 @@ class _TerminalAccessoryBarState extends State<TerminalAccessoryBar>
     final altSemantic = isApple ? 'Option' : 'Alt';
     final newlineLabel = isApple ? '⌥↩' : 'alt↩';
 
-    return Theme(
-      data: PulsarTheme.build(Brightness.dark),
-      child: ListenableBuilder(
-        listenable: Listenable.merge([widget.bridge, widget.appState]),
-        builder: (context, _) {
+    return ListenableBuilder(
+      listenable: Listenable.merge([widget.bridge, widget.appState]),
+      builder: (context, _) {
           final keyboardOpen = osKeyboardVisible || widget.bridge.hasFocus;
           final collapsedTablet = widget.tabletMode &&
               !osKeyboardVisible &&
@@ -293,7 +291,12 @@ class _TerminalAccessoryBarState extends State<TerminalAccessoryBar>
 
                     _divider(c),
 
-                    // Trailing pinned: Show / Hide Keyboard toggle (plus tablet collapse)
+                    // Trailing pinned: Smart/Raw typing toggle, tablet collapse, and keyboard toggle
+                    _SmartTypingPill(
+                      enabled: widget.appState.smartTyping,
+                      onTap: widget.appState.toggleSmartTyping,
+                    ),
+                    const SizedBox(width: 6),
                     if (widget.tabletMode && !osKeyboardVisible) ...[
                       _KeyPill(
                         key: const ValueKey('toggle-touch-keys'),
@@ -327,13 +330,12 @@ class _TerminalAccessoryBarState extends State<TerminalAccessoryBar>
                         color: c.star,
                       ),
                     ),
-                  ],
-                ),
+                ],
               ),
             ),
-          );
-        },
-      ),
+          ),
+        );
+      },
     );
   }
 
@@ -553,7 +555,7 @@ class _KeyPillVisual extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    const c = PulsarColors.dark;
+    final c = PulsarColors.of(context);
     return Container(
       constraints: const BoxConstraints(minWidth: 38, minHeight: 38),
       padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
@@ -606,6 +608,63 @@ class _KeyPill extends StatelessWidget {
   }
 }
 
+class _SmartTypingPill extends StatelessWidget {
+  final bool enabled;
+  final VoidCallback onTap;
+
+  const _SmartTypingPill({
+    required this.enabled,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final c = PulsarColors.of(context);
+    final tooltip = enabled
+        ? 'Autocorrect on (tap for raw keys)'
+        : 'Raw keys (tap for autocorrect)';
+    return Semantics(
+      button: true,
+      toggled: enabled,
+      label: tooltip,
+      child: Tooltip(
+        message: tooltip,
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            key: const ValueKey('terminal-smart-typing-toggle'),
+            borderRadius: BorderRadius.circular(12),
+            onTap: () {
+              PulsarHaptics.selection();
+              onTap();
+            },
+            child: Container(
+              constraints: const BoxConstraints(minWidth: 38, minHeight: 38),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: enabled ? c.accentSoft : c.elevated,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: enabled
+                      ? c.accent.withValues(alpha: 0.65)
+                      : c.border,
+                  width: 1,
+                ),
+              ),
+              child: Icon(
+                Icons.spellcheck_rounded,
+                size: 17,
+                color: enabled ? c.accent : c.dim,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _ModifierPill extends StatelessWidget {
   final String title;
   final String semanticName;
@@ -621,7 +680,7 @@ class _ModifierPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    const c = PulsarColors.dark;
+    final c = PulsarColors.of(context);
     return Semantics(
       button: true,
       selected: isArmed,
@@ -699,7 +758,7 @@ class _RepeatableArrowPillState extends State<_RepeatableArrowPill> {
 
   @override
   Widget build(BuildContext context) {
-    const c = PulsarColors.dark;
+    final c = PulsarColors.of(context);
     return Semantics(
       button: true,
       label: widget.tooltip,
@@ -757,7 +816,7 @@ class _CompactBarAction extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    const c = PulsarColors.dark;
+    final c = PulsarColors.of(context);
     return Semantics(
       button: true,
       label: tooltip,

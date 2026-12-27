@@ -50,30 +50,23 @@ class TerminalStatusBar extends StatelessWidget {
     this.tabletMode = false,
   });
 
-  // Lifted slightly above `#0B0E1A` terminal ink (desktop's `mix(bg, fg, 0.065)`)
-  // and cleanly distinct from `#0F1222` accessory bar below.
-  static const _barBackground = Color(0xFF13172B);
-
   @override
   Widget build(BuildContext context) {
-    return Theme(
-      data: PulsarTheme.build(Brightness.dark),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final textScale =
-              MediaQuery.textScalerOf(context).scale(1.0).clamp(1.0, 2.5);
-          final effectiveWidth = constraints.maxWidth / textScale;
-          if (tabletMode && effectiveWidth >= 660) {
-            return _buildWideBar(context, effectiveWidth);
-          }
-          return _buildCompactBar(context);
-        },
-      ),
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final textScale =
+            MediaQuery.textScalerOf(context).scale(1.0).clamp(1.0, 2.5);
+        final effectiveWidth = constraints.maxWidth / textScale;
+        if (tabletMode && effectiveWidth >= 660) {
+          return _buildWideBar(context, effectiveWidth);
+        }
+        return _buildCompactBar(context);
+      },
     );
   }
 
   Widget _buildCompactBar(BuildContext context) {
-    const c = PulsarColors.dark;
+    final c = PulsarColors.of(context);
     final modelOrAgent =
         session.usage?.shortModelName ?? session.agent ?? 'Shell';
     final contextText = session.usage?.formattedContext;
@@ -81,7 +74,7 @@ class TerminalStatusBar extends StatelessWidget {
     final modeInfo = session.usage?.modeInfo;
 
     return Material(
-      color: _barBackground,
+      color: c.terminalStatusBar,
       child: InkWell(
         key: const ValueKey('pulsar-terminal-status-bar'),
         onTap: () {
@@ -192,7 +185,7 @@ class TerminalStatusBar extends StatelessWidget {
   }
 
   Widget _buildWideBar(BuildContext context, double effectiveWidth) {
-    const c = PulsarColors.dark;
+    final c = PulsarColors.of(context);
     final usage = session.usage;
     final modelOrAgent = usage?.shortModelName ?? session.agent ?? 'Shell';
     final ctxTokens = usage?.formattedContext;
@@ -211,7 +204,7 @@ class TerminalStatusBar extends StatelessWidget {
     final showWorktreeChip = effectiveWidth >= 1180 && session.isWorktree;
 
     return Material(
-      color: _barBackground,
+      color: c.terminalStatusBar,
       child: Container(
         key: const ValueKey('pulsar-terminal-status-bar'),
         width: double.infinity,
@@ -740,7 +733,7 @@ class _StatusToggleChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    const c = PulsarColors.dark;
+    final c = PulsarColors.of(context);
     final fg = active
         ? c.accent
         : highlight

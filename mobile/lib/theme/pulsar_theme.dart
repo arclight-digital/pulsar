@@ -2,12 +2,15 @@ import 'dart:ui';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:xterm/xterm.dart';
+import 'pulsar_theme_catalog.dart';
 
-/// Pulsar desktop theme palette (`system_files/usr/share/pulsar/themes/pulsar/theme.toml`),
-/// tuned so every text/surface pair passes WCAG AA (>= 4.5:1) in both Dark and
-/// Light mode. Never marks state with a colored edge bar (DESIGN.md): state is
-/// shown with fills, text color, dots, or rings.
-class PulsarColors {
+export 'pulsar_theme_catalog.dart';
+
+/// Active Pulsar theme palette (`system_files/usr/share/pulsar/themes/*/theme.toml`),
+/// tuned so every text/surface pair passes WCAG AA (>= 4.5:1) across all 24
+/// themes (40 dark and light variants). Never marks state with a colored edge
+/// bar (DESIGN.md): state is shown with fills, text color, dots, or rings.
+class PulsarColors extends ThemeExtension<PulsarColors> {
   final Brightness brightness;
   final Color ink;
   final Color surface;
@@ -29,6 +32,11 @@ class PulsarColors {
   final Color orangeSoft;
   final Color red;
   final Color redSoft;
+  final Color terminalStatusBar;
+  final Color backdropBloomPrimary;
+  final Color backdropBloomSecondary;
+  final List<Color> swatchDots;
+  final TerminalTheme terminalTheme;
 
   const PulsarColors({
     required this.brightness,
@@ -52,97 +60,155 @@ class PulsarColors {
     required this.orangeSoft,
     required this.red,
     required this.redSoft,
+    required this.terminalStatusBar,
+    required this.backdropBloomPrimary,
+    required this.backdropBloomSecondary,
+    required this.swatchDots,
+    required this.terminalTheme,
   });
 
   bool get isDark => brightness == Brightness.dark;
 
-  static const dark = PulsarColors(
-    brightness: Brightness.dark,
-    ink: Color(0xFF0B0E1A),
-    surface: Color(0xFF0F1222),
-    card: Color(0xFF151932),
-    elevated: Color(0xFF1C2140),
-    deep: Color(0xFF241F3D),
-    border: Color(0xFF2E3459),
-    star: Color(0xFFEDF1FA),
-    dim: Color(0xFFB9BFD3),
-    muted: Color(0xFF949AB3),
-    accent: Color(0xFF3ECBFF),
-    onAccent: Color(0xFF08101C),
-    accentSoft: Color(0xFF16324A),
-    peri: Color(0xFF97AEFF),
-    violet: Color(0xFFC0A8FF),
-    green: Color(0xFF5EE6A8),
-    greenSoft: Color(0xFF132E2B),
-    orange: Color(0xFFFFA873),
-    orangeSoft: Color(0xFF36221D),
-    red: Color(0xFFFF7594),
-    redSoft: Color(0xFF381A2A),
-  );
-
-  static const light = PulsarColors(
-    brightness: Brightness.light,
-    ink: Color(0xFFF0F2FA),
-    surface: Color(0xFFE6E9F5),
-    card: Color(0xFFFFFFFF),
-    elevated: Color(0xFFFFFFFF),
-    deep: Color(0xFFD9DEF2),
-    border: Color(0xFFC7CDE5),
-    star: Color(0xFF1D1933),
-    dim: Color(0xFF423D5C),
-    muted: Color(0xFF5D5878),
-    accent: Color(0xFF4639C9),
-    onAccent: Color(0xFFFFFFFF),
-    accentSoft: Color(0xFFE5E3FB),
-    peri: Color(0xFF314EC9),
-    violet: Color(0xFF6B32C4),
-    green: Color(0xFF016E45),
-    greenSoft: Color(0xFFDDF4EA),
-    orange: Color(0xFF9E440C),
-    orangeSoft: Color(0xFFFBE9DD),
-    red: Color(0xFFB32046),
-    redSoft: Color(0xFFFCE2E9),
-  );
+  static const PulsarColors dark = PulsarThemeCatalog.defaultDark;
+  static const PulsarColors light = PulsarThemeCatalog.defaultLight;
 
   static PulsarColors of(BuildContext context) {
+    final ext = Theme.of(context).extension<PulsarColors>();
+    if (ext != null) return ext;
     return Theme.of(context).brightness == Brightness.dark ? dark : light;
   }
 
-  /// Terminal always renders on dark ink with Pulsar's 16 ANSI colors.
+  /// Default Pulsar dark terminal colors, kept as fallbacks when no context is available.
   static const terminalBackground = Color(0xFF0B0E1A);
   static const terminalForeground = Color(0xFFEDF1FA);
   static const terminalCaret = Color(0xFF3ECBFF);
 
-  static const terminalTheme = TerminalTheme(
-    cursor: Color(0xFF3ECBFF),
-    selection: Color(0x88241F3D),
-    foreground: Color(0xFFEDF1FA),
-    background: Color(0xFF0B0E1A),
-    black: Color(0xFF241F3D),
-    red: Color(0xFFFF6B8B),
-    green: Color(0xFF5EE6A8),
-    yellow: Color(0xFFFFD479),
-    blue: Color(0xFF8FA8FF),
-    magenta: Color(0xFFB69CFF),
-    cyan: Color(0xFF3ECBFF),
-    white: Color(0xFFE9EDF7),
-    brightBlack: Color(0xFF949AB3),
-    brightRed: Color(0xFFFF7D99),
-    brightGreen: Color(0xFF71E9B2),
-    brightYellow: Color(0xFFFFD989),
-    brightBlue: Color(0xFF9CB2FF),
-    brightMagenta: Color(0xFFBFA8FF),
-    brightCyan: Color(0xFF55D1FF),
-    brightWhite: Color(0xFFFFFFFF),
-    searchHitBackground: Color(0x668FA8FF),
-    searchHitBackgroundCurrent: Color(0xAA3ECBFF),
-    searchHitForeground: Color(0xFF0B0E1A),
-  );
+  @override
+  PulsarColors copyWith({
+    Brightness? brightness,
+    Color? ink,
+    Color? surface,
+    Color? card,
+    Color? elevated,
+    Color? deep,
+    Color? border,
+    Color? star,
+    Color? dim,
+    Color? muted,
+    Color? accent,
+    Color? onAccent,
+    Color? accentSoft,
+    Color? peri,
+    Color? violet,
+    Color? green,
+    Color? greenSoft,
+    Color? orange,
+    Color? orangeSoft,
+    Color? red,
+    Color? redSoft,
+    Color? terminalStatusBar,
+    Color? backdropBloomPrimary,
+    Color? backdropBloomSecondary,
+    List<Color>? swatchDots,
+    TerminalTheme? terminalTheme,
+  }) {
+    return PulsarColors(
+      brightness: brightness ?? this.brightness,
+      ink: ink ?? this.ink,
+      surface: surface ?? this.surface,
+      card: card ?? this.card,
+      elevated: elevated ?? this.elevated,
+      deep: deep ?? this.deep,
+      border: border ?? this.border,
+      star: star ?? this.star,
+      dim: dim ?? this.dim,
+      muted: muted ?? this.muted,
+      accent: accent ?? this.accent,
+      onAccent: onAccent ?? this.onAccent,
+      accentSoft: accentSoft ?? this.accentSoft,
+      peri: peri ?? this.peri,
+      violet: violet ?? this.violet,
+      green: green ?? this.green,
+      greenSoft: greenSoft ?? this.greenSoft,
+      orange: orange ?? this.orange,
+      orangeSoft: orangeSoft ?? this.orangeSoft,
+      red: red ?? this.red,
+      redSoft: redSoft ?? this.redSoft,
+      terminalStatusBar: terminalStatusBar ?? this.terminalStatusBar,
+      backdropBloomPrimary: backdropBloomPrimary ?? this.backdropBloomPrimary,
+      backdropBloomSecondary:
+          backdropBloomSecondary ?? this.backdropBloomSecondary,
+      swatchDots: swatchDots ?? this.swatchDots,
+      terminalTheme: terminalTheme ?? this.terminalTheme,
+    );
+  }
+
+  @override
+  PulsarColors lerp(ThemeExtension<PulsarColors>? other, double t) {
+    if (other is! PulsarColors) return this;
+    Color l(Color a, Color b) => Color.lerp(a, b, t) ?? (t < 0.5 ? a : b);
+    final ta = terminalTheme;
+    final tb = other.terminalTheme;
+    return PulsarColors(
+      brightness: t < 0.5 ? brightness : other.brightness,
+      ink: l(ink, other.ink),
+      surface: l(surface, other.surface),
+      card: l(card, other.card),
+      elevated: l(elevated, other.elevated),
+      deep: l(deep, other.deep),
+      border: l(border, other.border),
+      star: l(star, other.star),
+      dim: l(dim, other.dim),
+      muted: l(muted, other.muted),
+      accent: l(accent, other.accent),
+      onAccent: l(onAccent, other.onAccent),
+      accentSoft: l(accentSoft, other.accentSoft),
+      peri: l(peri, other.peri),
+      violet: l(violet, other.violet),
+      green: l(green, other.green),
+      greenSoft: l(greenSoft, other.greenSoft),
+      orange: l(orange, other.orange),
+      orangeSoft: l(orangeSoft, other.orangeSoft),
+      red: l(red, other.red),
+      redSoft: l(redSoft, other.redSoft),
+      terminalStatusBar: l(terminalStatusBar, other.terminalStatusBar),
+      backdropBloomPrimary: l(backdropBloomPrimary, other.backdropBloomPrimary),
+      backdropBloomSecondary:
+          l(backdropBloomSecondary, other.backdropBloomSecondary),
+      swatchDots: t < 0.5 ? swatchDots : other.swatchDots,
+      terminalTheme: TerminalTheme(
+        cursor: l(ta.cursor, tb.cursor),
+        selection: l(ta.selection, tb.selection),
+        foreground: l(ta.foreground, tb.foreground),
+        background: l(ta.background, tb.background),
+        black: l(ta.black, tb.black),
+        red: l(ta.red, tb.red),
+        green: l(ta.green, tb.green),
+        yellow: l(ta.yellow, tb.yellow),
+        blue: l(ta.blue, tb.blue),
+        magenta: l(ta.magenta, tb.magenta),
+        cyan: l(ta.cyan, tb.cyan),
+        white: l(ta.white, tb.white),
+        brightBlack: l(ta.brightBlack, tb.brightBlack),
+        brightRed: l(ta.brightRed, tb.brightRed),
+        brightGreen: l(ta.brightGreen, tb.brightGreen),
+        brightYellow: l(ta.brightYellow, tb.brightYellow),
+        brightBlue: l(ta.brightBlue, tb.brightBlue),
+        brightMagenta: l(ta.brightMagenta, tb.brightMagenta),
+        brightCyan: l(ta.brightCyan, tb.brightCyan),
+        brightWhite: l(ta.brightWhite, tb.brightWhite),
+        searchHitBackground: l(ta.searchHitBackground, tb.searchHitBackground),
+        searchHitBackgroundCurrent:
+            l(ta.searchHitBackgroundCurrent, tb.searchHitBackgroundCurrent),
+        searchHitForeground: l(ta.searchHitForeground, tb.searchHitForeground),
+      ),
+    );
+  }
 }
 
 abstract final class PulsarFonts {
   static const display = 'Isophase Sans';
-  static const mono = 'JetBrains Mono';
+  static const mono = 'Isophase Mono';
 
   static TextStyle displayStyle({
     double size = 16,
@@ -174,8 +240,19 @@ abstract final class PulsarFonts {
 }
 
 abstract final class PulsarTheme {
-  static ThemeData build(Brightness brightness) {
-    final c = brightness == Brightness.dark ? PulsarColors.dark : PulsarColors.light;
+  static ThemeData build(
+    Brightness brightness, {
+    String themeId = PulsarThemeCatalog.defaultId,
+  }) {
+    final c = PulsarThemeCatalog.byId(themeId).resolve(brightness);
+    return buildFor(c);
+  }
+
+  static ThemeData buildFor(PulsarColors c) {
+    final brightness = c.brightness;
+    final onError = c.red.computeLuminance() > 0.35
+        ? const Color(0xFF0B0E1A)
+        : Colors.white;
     final scheme = ColorScheme(
       brightness: brightness,
       primary: c.accent,
@@ -189,7 +266,7 @@ abstract final class PulsarTheme {
       tertiary: c.violet,
       onTertiary: c.onAccent,
       error: c.red,
-      onError: Colors.white,
+      onError: onError,
       errorContainer: c.redSoft,
       onErrorContainer: c.red,
       surface: c.surface,
@@ -220,6 +297,7 @@ abstract final class PulsarTheme {
       useMaterial3: true,
       brightness: brightness,
       colorScheme: scheme,
+      extensions: [c],
       scaffoldBackgroundColor: c.ink,
       fontFamily: PulsarFonts.display,
       textTheme: TextTheme(
@@ -403,8 +481,8 @@ abstract final class PulsarHaptics {
   static void heavy() => HapticFeedback.mediumImpact();
 }
 
-/// Restrained Nebula backdrop: deep ink with subtle atmospheric bloom so cards
-/// and text retain strong WCAG AA contrast everywhere on screen.
+/// Restrained atmospheric backdrop using the active theme's ink and wallpaper
+/// bloom hues so cards and text retain strong WCAG AA contrast everywhere.
 class PulsarBackdrop extends StatelessWidget {
   final Widget child;
 
@@ -413,6 +491,7 @@ class PulsarBackdrop extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = PulsarColors.of(context);
+    final clearInk = c.ink.withValues(alpha: 0.0);
     return Stack(
       children: [
         Positioned.fill(
@@ -424,9 +503,7 @@ class PulsarBackdrop extends StatelessWidget {
               gradient: RadialGradient(
                 center: const Alignment(-0.6, -0.8),
                 radius: 1.05,
-                colors: c.isDark
-                    ? const [Color(0x3330296A), Color(0x000B0E1A)]
-                    : const [Color(0x44C7C0F5), Color(0x00F0F2FA)],
+                colors: [c.backdropBloomPrimary, clearInk],
               ),
             ),
           ),
@@ -437,9 +514,7 @@ class PulsarBackdrop extends StatelessWidget {
               gradient: RadialGradient(
                 center: const Alignment(0.8, 0.15),
                 radius: 0.95,
-                colors: c.isDark
-                    ? const [Color(0x2B0E2A40), Color(0x000B0E1A)]
-                    : const [Color(0x44CBE6FA), Color(0x00F0F2FA)],
+                colors: [c.backdropBloomSecondary, clearInk],
               ),
             ),
           ),

@@ -76,9 +76,9 @@ class _PulsarAgentsAppState extends State<PulsarAgentsApp>
         return MaterialApp(
           title: 'Pulsar Agents',
           debugShowCheckedModeBanner: false,
-          themeMode: _appState.themeMode,
-          theme: PulsarTheme.build(Brightness.light),
-          darkTheme: PulsarTheme.build(Brightness.dark),
+          themeMode: _appState.effectiveThemeMode,
+          theme: PulsarTheme.build(Brightness.light, themeId: _appState.themeId),
+          darkTheme: PulsarTheme.build(Brightness.dark, themeId: _appState.themeId),
           home: HomeScreen(
             appState: _appState,
             pendingPairCode: _pendingPairCode,

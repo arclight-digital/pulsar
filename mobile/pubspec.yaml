@@ -34,7 +34,70 @@ flutter:
   fonts:
     - family: Isophase Sans
       fonts:
-        - asset: assets/fonts/IsophaseSans-VF.ttf
-    - family: JetBrains Mono
+        - asset: assets/fonts/isophase-sans/IsophaseSans-ExtraLight.ttf
+          weight: 200
+        - asset: assets/fonts/isophase-sans/IsophaseSans-ExtraLightItalic.ttf
+          weight: 200
+          style: italic
+        - asset: assets/fonts/isophase-sans/IsophaseSans-Light.ttf
+          weight: 300
+        - asset: assets/fonts/isophase-sans/IsophaseSans-LightItalic.ttf
+          weight: 300
+          style: italic
+        - asset: assets/fonts/isophase-sans/IsophaseSans-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/isophase-sans/IsophaseSans-Italic.ttf
+          weight: 400
+          style: italic
+        - asset: assets/fonts/isophase-sans/IsophaseSans-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/isophase-sans/IsophaseSans-MediumItalic.ttf
+          weight: 500
+          style: italic
+        - asset: assets/fonts/isophase-sans/IsophaseSans-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/isophase-sans/IsophaseSans-SemiBoldItalic.ttf
+          weight: 600
+          style: italic
+        - asset: assets/fonts/isophase-sans/IsophaseSans-Bold.ttf
+          weight: 700
+        - asset: assets/fonts/isophase-sans/IsophaseSans-BoldItalic.ttf
+          weight: 700
+          style: italic
+        - asset: assets/fonts/isophase-sans/IsophaseSans-ExtraBold.ttf
+          weight: 800
+        - asset: assets/fonts/isophase-sans/IsophaseSans-ExtraBoldItalic.ttf
+          weight: 800
+          style: italic
+        - asset: assets/fonts/isophase-sans/IsophaseSans-Black.ttf
+          weight: 900
+        - asset: assets/fonts/isophase-sans/IsophaseSans-BlackItalic.ttf
+          weight: 900
+          style: italic
+    - family: Isophase Mono
       fonts:
-        - asset: assets/fonts/JetBrainsMono-VariableFont_wght.ttf
+        - asset: assets/fonts/isophase-mono/IsophaseMono-Light.ttf
+          weight: 300
+        - asset: assets/fonts/isophase-mono/IsophaseMono-LightItalic.ttf
+          weight: 300
+          style: italic
+        - asset: assets/fonts/isophase-mono/IsophaseMono-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/isophase-mono/IsophaseMono-Italic.ttf
+          weight: 400
+          style: italic
+        - asset: assets/fonts/isophase-mono/IsophaseMono-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/isophase-mono/IsophaseMono-MediumItalic.ttf
+          weight: 500
+          style: italic
+        - asset: assets/fonts/isophase-mono/IsophaseMono-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/isophase-mono/IsophaseMono-SemiBoldItalic.ttf
+          weight: 600
+          style: italic
+        - asset: assets/fonts/isophase-mono/IsophaseMono-Bold.ttf
+          weight: 700
+        - asset: assets/fonts/isophase-mono/IsophaseMono-BoldItalic.ttf
+          weight: 700
+          style: italic

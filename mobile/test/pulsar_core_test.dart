@@ -1,11 +1,12 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
-import 'dart:ui';
 import 'package:crypto/crypto.dart';
 import 'package:cryptography/cryptography.dart';
 import 'package:dartssh2/dartssh2.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:pulsar_agents/models/pulsar_models.dart';
 import 'package:pulsar_agents/ssh/openssh_key.dart';
 import 'package:pulsar_agents/ssh/phone_pairing.dart';
@@ -172,6 +173,103 @@ diff --git a/README.md b/README.md
     });
   });
 
+  group('PulsarFonts', () {
+    test('uses Isophase Sans and Isophase Mono with all static faces and OFL licenses bundled', () {
+      expect(PulsarFonts.display, 'Isophase Sans');
+      expect(PulsarFonts.mono, 'Isophase Mono');
+
+      final pubspec = File('pubspec.yaml').readAsStringSync();
+      final assetMatches = RegExp(r'asset:\s*(assets/fonts/[^\s]+)')
+          .allMatches(pubspec)
+          .map((m) => m.group(1)!)
+          .toList();
+
+      final sansAssets =
+          assetMatches.where((p) => p.startsWith('assets/fonts/isophase-sans/')).toList();
+      final monoAssets =
+          assetMatches.where((p) => p.startsWith('assets/fonts/isophase-mono/')).toList();
+      expect(sansAssets, hasLength(16));
+      expect(monoAssets, hasLength(10));
+
+      for (final rel in [
+        ...assetMatches,
+        'assets/fonts/isophase-sans/OFL.txt',
+        'assets/fonts/isophase-mono/OFL.txt',
+      ]) {
+        final f = File(rel);
+        expect(f.existsSync(), isTrue, reason: 'missing bundled font file: $rel');
+        expect(f.lengthSync(), greaterThan(0), reason: 'empty font file: $rel');
+      }
+    });
+  });
+
+  group('PulsarThemeCatalog', () {
+    test('ships all 24 Pulsar desktop themes (40 palettes) in canonical order', () {
+      expect(PulsarThemeCatalog.all, hasLength(24));
+      final dual = PulsarThemeCatalog.all.where((t) => t.supportsBoth).toList();
+      final darkOnly = PulsarThemeCatalog.all
+          .where((t) => t.supportsDark && !t.supportsLight)
+          .toList();
+      final lightOnly = PulsarThemeCatalog.all
+          .where((t) => !t.supportsDark && t.supportsLight)
+          .toList();
+      expect(dual, hasLength(16));
+      expect(darkOnly, hasLength(7));
+      expect(lightOnly, hasLength(1));
+      expect(lightOnly.single.id, 'alucard');
+
+      expect(
+        PulsarThemeCatalog.all.map((t) => t.id).toList(),
+        [
+          'pulsar',
+          'pulsar-holo',
+          'ayu',
+          'catppuccin',
+          'everforest',
+          'flexoki',
+          'gruvbox',
+          'kanagawa',
+          'nord',
+          'one',
+          'oxocarbon',
+          'redshift',
+          'regolith',
+          'rose-pine',
+          'solarized',
+          'tokyo-night',
+          'amber',
+          'dracula',
+          'eclipse',
+          'magnetosphere',
+          'phosphor',
+          'poimandres',
+          'synthwave-84',
+          'alucard',
+        ],
+      );
+
+      // Single-mode themes pin effective ThemeMode and resolve to their sole variant.
+      final dracula = PulsarThemeCatalog.byId('dracula');
+      expect(dracula.effectiveThemeMode(ThemeMode.light), ThemeMode.dark);
+      expect(dracula.resolve(Brightness.light).brightness, Brightness.dark);
+      expect(
+        PulsarTheme.build(Brightness.light, themeId: 'dracula').brightness,
+        Brightness.dark,
+      );
+
+      final alucard = PulsarThemeCatalog.byId('alucard');
+      expect(alucard.effectiveThemeMode(ThemeMode.dark), ThemeMode.light);
+      expect(alucard.resolve(Brightness.dark).brightness, Brightness.light);
+      expect(
+        PulsarTheme.build(Brightness.dark, themeId: 'alucard').brightness,
+        Brightness.light,
+      );
+
+      // Unknown theme IDs fall back cleanly to Pulsar.
+      expect(PulsarThemeCatalog.byId('unknown-theme').id, 'pulsar');
+    });
+  });
+
   group('PulsarColors WCAG AA contrast', () {
     double luminance(Color c) {
       double ch(double v) =>
@@ -187,47 +285,61 @@ diff --git a/README.md b/README.md
       return (hi + 0.05) / (lo + 0.05);
     }
 
-    for (final (name, p) in [('dark', PulsarColors.dark), ('light', PulsarColors.light)]) {
-      test('$name palette meets WCAG AA (>= 4.5:1) on all UI text pairs', () {
-        final pairs = <(String, Color, Color)>[
-          ('star on ink', p.star, p.ink),
-          ('star on surface', p.star, p.surface),
-          ('star on card', p.star, p.card),
-          ('star on elevated', p.star, p.elevated),
-          ('dim on ink', p.dim, p.ink),
-          ('dim on surface', p.dim, p.surface),
-          ('dim on card', p.dim, p.card),
-          ('muted on ink', p.muted, p.ink),
-          ('muted on card', p.muted, p.card),
-          ('accent on card', p.accent, p.card),
-          ('accent on accentSoft', p.accent, p.accentSoft),
-          ('star on accentSoft', p.star, p.accentSoft),
-          ('onAccent on accent', p.onAccent, p.accent),
-          ('peri on card', p.peri, p.card),
-          ('peri on surface', p.peri, p.surface),
-          ('peri on elevated', p.peri, p.elevated),
-          ('green on card', p.green, p.card),
-          ('green on greenSoft', p.green, p.greenSoft),
-          ('red on card', p.red, p.card),
-          ('red on redSoft', p.red, p.redSoft),
-          ('orange on orangeSoft', p.orange, p.orangeSoft),
-          if (name == 'dark') ...[
-            ('star on terminalStatusBar', p.star, const Color(0xFF13172B)),
-            ('dim on terminalStatusBar', p.dim, const Color(0xFF13172B)),
-            ('accent on terminalStatusBar', p.accent, const Color(0xFF13172B)),
-            ('orange on terminalStatusBar', p.orange, const Color(0xFF13172B)),
-            ('red on terminalStatusBar', p.red, const Color(0xFF13172B)),
-          ],
+    test('all 24 themes (40 palettes) meet WCAG AA (>= 4.5:1) on all UI text pairs', () {
+      var checkedVariants = 0;
+      for (final theme in PulsarThemeCatalog.all) {
+        final variants = <(String, PulsarColors)>[
+          if (theme.dark != null) ('${theme.id} dark', theme.dark!),
+          if (theme.light != null) ('${theme.id} light', theme.light!),
         ];
-        for (final (label, fg, bg) in pairs) {
-          final ratio = contrast(fg, bg);
-          expect(
-            ratio,
-            greaterThanOrEqualTo(4.5),
-            reason: '$name $label contrast ${ratio.toStringAsFixed(2)}:1 < 4.5:1',
-          );
+        for (final (name, p) in variants) {
+          checkedVariants++;
+          expect(p.swatchDots, hasLength(8), reason: '$name swatchDots length');
+          final pairs = <(String, Color, Color)>[
+            ('star on ink', p.star, p.ink),
+            ('star on surface', p.star, p.surface),
+            ('star on card', p.star, p.card),
+            ('star on elevated', p.star, p.elevated),
+            ('dim on ink', p.dim, p.ink),
+            ('dim on surface', p.dim, p.surface),
+            ('dim on card', p.dim, p.card),
+            ('muted on ink', p.muted, p.ink),
+            ('muted on card', p.muted, p.card),
+            ('accent on card', p.accent, p.card),
+            ('accent on accentSoft', p.accent, p.accentSoft),
+            ('star on accentSoft', p.star, p.accentSoft),
+            ('onAccent on accent', p.onAccent, p.accent),
+            ('peri on card', p.peri, p.card),
+            ('peri on surface', p.peri, p.surface),
+            ('peri on elevated', p.peri, p.elevated),
+            ('violet on card', p.violet, p.card),
+            ('green on card', p.green, p.card),
+            ('green on greenSoft', p.green, p.greenSoft),
+            ('red on card', p.red, p.card),
+            ('red on redSoft', p.red, p.redSoft),
+            ('orange on orangeSoft', p.orange, p.orangeSoft),
+            ('star on terminalStatusBar', p.star, p.terminalStatusBar),
+            ('dim on terminalStatusBar', p.dim, p.terminalStatusBar),
+            ('accent on terminalStatusBar', p.accent, p.terminalStatusBar),
+            ('orange on terminalStatusBar', p.orange, p.terminalStatusBar),
+            ('red on terminalStatusBar', p.red, p.terminalStatusBar),
+            (
+              'terminal foreground on background',
+              p.terminalTheme.foreground,
+              p.terminalTheme.background,
+            ),
+          ];
+          for (final (label, fg, bg) in pairs) {
+            final ratio = contrast(fg, bg);
+            expect(
+              ratio,
+              greaterThanOrEqualTo(4.5),
+              reason: '$name $label contrast ${ratio.toStringAsFixed(2)}:1 < 4.5:1',
+            );
+          }
         }
-      });
-    }
+      }
+      expect(checkedVariants, 40);
+    });
   });
 }

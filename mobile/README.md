@@ -37,14 +37,20 @@ implemented yet.
     Changes, and Inbox toggles on tablets, and a compact bar on phones).
   - Supports an optional per-session integrated bottom shell split (`Ctrl+\``)
     backed by a 4-entry shell pool.
-  - Uses Pulsar's 16 ANSI colors and bundled Isophase Sans and JetBrains Mono.
-  - Sets `deleteDetection: true` so Gboard backspace deletes characters.
-  - **Accessory bar:** Leading prompt composer (long-press Send to paste
-    without Enter) and `esc`; scrollable `ctrl`, `alt` (or `⌥` on iOS), `tab`,
-    `⇧tab`, newline (`alt↩` / `⌥↩`), `^C`/`^D`/`^L`, hold-to-repeat arrows,
-    `fn` menu (history scroll, navigation, readline shortcuts, F1-F12), Paste,
-    and `Aa` text size; trailing keyboard toggle. Collapses to a slim utility
-    strip on tablets when using a hardware keyboard.
+  - Ships all 24 Pulsar desktop themes (16 light-and-dark, 7 dark-only, and
+    Alucard light-only) with matching 16-color ANSI terminal palettes and
+    bundled Isophase Sans and Isophase Mono (static cuts across all weights and
+    italics).
+  - Uses an invisible shadow IME buffer (`SmartTerminalInput`) so mobile
+    autocorrect, suggestions, swipe typing, and dictation stream live into the
+    TUI prompt without hiding it (auto-capitalization and smart punctuation
+    off), with a one-tap Raw toggle on the accessory bar.
+  - **Accessory bar:** Pinned `esc`; scrollable `ctrl`, `alt` (or `⌥` on iOS),
+    `tab`, `⇧tab`, Return (`↩`), newline (`alt↩` / `⌥↩`), `^C`/`^D`/`^L`,
+    hold-to-repeat arrows, `fn` menu (history scroll, navigation, readline
+    shortcuts, F1-F12), Paste, and `Aa` text size; trailing Smart/Raw typing
+    toggle and keyboard toggle. Collapses to a slim utility strip on tablets
+    when using a hardware keyboard.
 - **Changes and Inbox:** Collapsible diff cards on phones and a sticky file
   list over unified diff in the tablet Changes rail, with `All changes` /
   `Last turn` scope, `Wrap lines` / `Unwrap lines` toggle, per-file `Revert`

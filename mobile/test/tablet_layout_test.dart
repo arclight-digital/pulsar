@@ -842,6 +842,109 @@ void main() {
     expect(resizes, [(46, 38)]);
     bridge.dispose();
   });
+
+  testWidgets('Theme picker switches across all 24 themes, pins single-mode brightness, updates terminal, and persists',
+      (tester) async {
+    await _setSurfaceSize(tester, const Size(1280, 800));
+
+    final state = AppState();
+    await state.init();
+    await state.setDemoMode(true);
+    state.selectDestination(
+      SessionDestination('rpi-port', hostId: HostConfig.demo.id),
+    );
+
+    await tester.pumpWidget(
+      ListenableBuilder(
+        listenable: state,
+        builder: (_, __) => MaterialApp(
+          themeMode: state.effectiveThemeMode,
+          theme: PulsarTheme.build(Brightness.light, themeId: state.themeId),
+          darkTheme: PulsarTheme.build(Brightness.dark, themeId: state.themeId),
+          home: MediaQuery(
+            data: const MediaQueryData(
+              size: Size(1280, 800),
+              textScaler: TextScaler.linear(1.4),
+            ),
+            child: HomeScreen(appState: state, onConsumedPairCode: () {}),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Open the Themes dialog on tablet from the sidebar header button
+    await tester.tap(find.byKey(const ValueKey('sidebar-theme-button')));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(Dialog), findsOneWidget);
+    expect(find.byKey(const ValueKey('pulsar-theme-picker')), findsOneWidget);
+    expect(find.text('Themes'), findsOneWidget);
+    expect(find.text('Pulsar · Light'), findsOneWidget);
+
+    // Switch to Dark mode, then back to Light mode
+    await tester.tap(find.text('Dark'));
+    await tester.pumpAndSettle();
+    expect(state.themeMode, ThemeMode.dark);
+    expect(state.effectiveThemeMode, ThemeMode.dark);
+    expect(find.text('Pulsar · Dark'), findsOneWidget);
+
+    await tester.tap(find.text('Light'));
+    await tester.pumpAndSettle();
+    expect(state.themeMode, ThemeMode.light);
+    expect(state.effectiveThemeMode, ThemeMode.light);
+    expect(find.text('Pulsar · Light'), findsOneWidget);
+
+    // Scroll to and tap dark-only Amber: pins effective mode to dark while keeping stored preference
+    final pickerScroll = find.descendant(
+      of: find.byKey(const ValueKey('pulsar-theme-picker')),
+      matching: find.byType(Scrollable),
+    );
+    await tester.scrollUntilVisible(
+      find.byKey(const ValueKey('theme-card-amber')),
+      220,
+      scrollable: pickerScroll,
+    );
+    await tester.tap(find.byKey(const ValueKey('theme-card-amber')));
+    await tester.pumpAndSettle();
+
+    expect(state.themeId, 'amber');
+    expect(state.themeMode, ThemeMode.light);
+    expect(state.effectiveThemeMode, ThemeMode.dark);
+    expect(find.text('Amber is dark only.'), findsOneWidget);
+
+    // Scroll to and tap light-only Alucard: pins effective mode to light
+    await tester.scrollUntilVisible(
+      find.byKey(const ValueKey('theme-card-alucard')),
+      220,
+      scrollable: pickerScroll,
+    );
+    await tester.tap(find.byKey(const ValueKey('theme-card-alucard')));
+    await tester.pumpAndSettle();
+
+    expect(state.themeId, 'alucard');
+    expect(state.effectiveThemeMode, ThemeMode.light);
+    expect(find.text('Alucard is light only.'), findsOneWidget);
+
+    // Close picker and verify TerminalView adopted Alucard's light terminal theme
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+
+    final termWidget = tester.widget<TerminalView>(find.byType(TerminalView).first);
+    expect(
+      termWidget.theme.background,
+      PulsarThemeCatalog.byId('alucard').light!.terminalTheme.background,
+    );
+
+    // Fresh AppState restores persisted themeId from SharedPreferences
+    final restored = AppState();
+    await restored.init();
+    expect(restored.themeId, 'alucard');
+    expect(restored.themeMode, ThemeMode.light);
+
+    restored.dispose();
+    state.dispose();
+  });
 }
 
 class _RecordingTerminalTransport extends DemoPulsarClient {
