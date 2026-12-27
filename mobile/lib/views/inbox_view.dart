@@ -48,9 +48,12 @@ class _InboxViewState extends State<InboxView> {
       setState(() => _replyingTo = null);
       PulsarHaptics.heavy();
       await widget.appState.refresh(silent: true);
-    } catch (_) {
+    } catch (e) {
       if (mounted) {
-        widget.appState.showToast('Could not send message', isError: true);
+        widget.appState.showToast(
+          'Could not send message: ${AppState.describeError(e)}',
+          isError: true,
+        );
       }
     } finally {
       if (mounted) setState(() => _sending = false);
@@ -103,8 +106,10 @@ class _InboxViewState extends State<InboxView> {
                         showRecipient: true,
                         onPaste: (msg.to == widget.session.name && msg.isWaiting)
                             ? () async {
-                                await widget.appState.takeAndPasteMessage(msg);
-                                widget.onJumpToTerminal?.call();
+                                if (await widget.appState
+                                    .takeAndPasteMessage(msg)) {
+                                  widget.onJumpToTerminal?.call();
+                                }
                               }
                             : null,
                         onReply: () {
@@ -156,8 +161,6 @@ class _InboxViewState extends State<InboxView> {
                         ),
                         IconButton(
                           tooltip: 'Cancel reply',
-                          constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-                          padding: EdgeInsets.zero,
                           icon: Icon(Icons.close, size: 16, color: c.dim),
                           onPressed: () => setState(() => _replyingTo = null),
                         ),
@@ -180,6 +183,9 @@ class _InboxViewState extends State<InboxView> {
                           hintText: 'Message ${widget.session.displayTitle}',
                           hintStyle: TextStyle(color: c.muted),
                           isDense: true,
+                          constraints: const BoxConstraints(
+                            minHeight: PulsarTapArea.size,
+                          ),
                           filled: true,
                           fillColor: c.card.withValues(alpha: 0.78),
                           contentPadding: const EdgeInsets.symmetric(

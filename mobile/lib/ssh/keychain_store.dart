@@ -5,12 +5,25 @@ import 'package:dartssh2/dartssh2.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'openssh_key.dart';
 
+/// This device's SSH key is stored but can't be read, as after a restore from
+/// another device's backup.
+class UnreadableKeyException implements Exception {
+  const UnreadableKeyException();
+
+  @override
+  String toString() =>
+      "This device's SSH key can't be read. Open Edit machine to create a new one.";
+}
+
 /// Persists Ed25519 SSH keys in iOS Keychain and Android Keystore via
 /// `flutter_secure_storage`. Private key material never leaves the device.
 class KeychainStore {
+  static const _iosOptions = IOSOptions(
+    accessibility: KeychainAccessibility.first_unlock_this_device,
+  );
   static const _storage = FlutterSecureStorage(
     aOptions: AndroidOptions(encryptedSharedPreferences: true),
-    iOptions: IOSOptions(accessibility: KeychainAccessibility.first_unlock_this_device),
+    iOptions: _iosOptions,
   );
 
   static final _ed25519 = Ed25519();
@@ -19,16 +32,42 @@ class KeychainStore {
 
   /// Loads an existing 32-byte Ed25519 seed or generates and stores a new one.
   static Future<SimpleKeyPair> loadOrCreateKeyPair(String id) async {
-    final stored = await _storage.read(key: _storageKey(id));
-    if (stored != null && stored.isNotEmpty) {
-      final seed = base64Decode(stored);
-      if (seed.length == 32) {
-        return _ed25519.newKeyPairFromSeed(seed);
-      }
+    final Uint8List? seed;
+    try {
+      final stored = await _storage.read(key: _storageKey(id));
+      seed = stored == null || stored.isEmpty ? null : base64Decode(stored);
+    } catch (_) {
+      // Never replaced without asking: machines know the old one.
+      throw const UnreadableKeyException();
     }
+    if (seed != null && seed.length == 32) {
+      return _ed25519.newKeyPairFromSeed(seed);
+    }
+    return _createKeyPair(id, _storage);
+  }
+
+  /// Replaces a key that can't be read. On Android the whole store has to go,
+  /// which the plugin does itself with `resetOnError`.
+  static Future<void> replaceKeyPair(String id) async {
+    await _createKeyPair(
+      id,
+      const FlutterSecureStorage(
+        aOptions: AndroidOptions(
+          encryptedSharedPreferences: true,
+          resetOnError: true,
+        ),
+        iOptions: _iosOptions,
+      ),
+    );
+  }
+
+  static Future<SimpleKeyPair> _createKeyPair(
+    String id,
+    FlutterSecureStorage storage,
+  ) async {
     final generated = await _ed25519.newKeyPair();
     final seed = await generated.extractPrivateKeyBytes();
-    await _storage.write(key: _storageKey(id), value: base64Encode(seed));
+    await storage.write(key: _storageKey(id), value: base64Encode(seed));
     return generated;
   }
 

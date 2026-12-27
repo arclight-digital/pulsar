@@ -41,16 +41,12 @@ class ChangesRail extends StatelessWidget {
       child: Column(
         children: [
           Padding(
-            padding: const EdgeInsets.fromLTRB(10, 8, 6, 8),
+            padding: const EdgeInsets.fromLTRB(10, 2, 2, 2),
             child: Row(
               children: [
                 Expanded(
                   child: SegmentedButton<int>(
                     showSelectedIcon: false,
-                    style: const ButtonStyle(
-                      visualDensity: VisualDensity.compact,
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    ),
                     segments: [
                       ButtonSegment(
                         value: 0,
@@ -80,7 +76,6 @@ class ChangesRail extends StatelessWidget {
                 IconButton(
                   key: const ValueKey('pulsar-changes-rail-close'),
                   tooltip: 'Close Changes rail',
-                  visualDensity: VisualDensity.compact,
                   icon: Icon(Icons.close, size: 18, color: c.dim),
                   onPressed: () {
                     PulsarHaptics.selection();

@@ -81,7 +81,7 @@ class _TerminalAccessoryBarState extends State<TerminalAccessoryBar>
                 ),
               ),
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+                padding: const EdgeInsets.symmetric(horizontal: 6),
                 child: Row(
                   children: [
                     // Leading pinned anchor: Esc
@@ -350,7 +350,7 @@ class _TerminalAccessoryBarState extends State<TerminalAccessoryBar>
             top: BorderSide(color: c.border, width: 1),
           ),
         ),
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+        padding: const EdgeInsets.symmetric(horizontal: 10),
         child: Row(
           children: [
             _CompactBarAction(
@@ -424,7 +424,7 @@ class _TerminalAccessoryBarState extends State<TerminalAccessoryBar>
           child: const Text('Reset to 13 pt'),
         ),
       ],
-      child: Container(
+      child: PulsarTapArea(child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
         decoration: BoxDecoration(
           color: c.elevated,
@@ -439,7 +439,7 @@ class _TerminalAccessoryBarState extends State<TerminalAccessoryBar>
             color: c.star,
           ),
         ),
-      ),
+      )),
     );
   }
 
@@ -495,12 +495,12 @@ class _TerminalAccessoryBarState extends State<TerminalAccessoryBar>
             child: Text(label, style: PulsarFonts.monoStyle(size: 12, color: c.star)),
           ),
       ],
-      child: _KeyPillVisual(
+      child: PulsarTapArea(child: _KeyPillVisual(
         child: Text(
           'fn',
           style: PulsarFonts.monoStyle(size: 12, weight: FontWeight.w500, color: c.star),
         ),
-      ),
+      )),
     );
   }
 
@@ -537,12 +537,12 @@ class _TerminalAccessoryBarState extends State<TerminalAccessoryBar>
           child: const Text('Reset to 13 pt'),
         ),
       ],
-      child: _KeyPillVisual(
+      child: PulsarTapArea(child: _KeyPillVisual(
         child: Text(
           'Aa',
           style: PulsarFonts.monoStyle(size: 12, weight: FontWeight.w500, color: c.star),
         ),
-      ),
+      )),
     );
   }
 }
@@ -600,7 +600,7 @@ class _KeyPill extends StatelessWidget {
               PulsarHaptics.tap();
               onTap();
             },
-            child: _KeyPillVisual(child: child),
+            child: PulsarTapArea(child: _KeyPillVisual(child: child)),
           ),
         ),
       ),
@@ -638,7 +638,7 @@ class _SmartTypingPill extends StatelessWidget {
               PulsarHaptics.selection();
               onTap();
             },
-            child: Container(
+            child: PulsarTapArea(child: Container(
               constraints: const BoxConstraints(minWidth: 38, minHeight: 38),
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
               alignment: Alignment.center,
@@ -657,7 +657,7 @@ class _SmartTypingPill extends StatelessWidget {
                 size: 17,
                 color: enabled ? c.accent : c.dim,
               ),
-            ),
+            )),
           ),
         ),
       ),
@@ -693,7 +693,7 @@ class _ModifierPill extends StatelessWidget {
             PulsarHaptics.selection();
             onTap();
           },
-          child: _KeyPillVisual(
+          child: PulsarTapArea(child: _KeyPillVisual(
             prominent: isArmed,
             child: Row(
               mainAxisSize: MainAxisSize.min,
@@ -716,7 +716,7 @@ class _ModifierPill extends StatelessWidget {
                 ),
               ],
             ),
-          ),
+          )),
         ),
       ),
     );
@@ -769,6 +769,7 @@ class _RepeatableArrowPillState extends State<_RepeatableArrowPill> {
             PulsarHaptics.tap();
             widget.onFire();
           },
+          behavior: HitTestBehavior.opaque,
           onLongPressStart: (_) {
             setState(() => _holding = true);
             PulsarHaptics.tap();
@@ -780,7 +781,7 @@ class _RepeatableArrowPillState extends State<_RepeatableArrowPill> {
           },
           onLongPressEnd: (_) => _stop(),
           onLongPressCancel: _stop,
-          child: AnimatedScale(
+          child: PulsarTapArea(child: AnimatedScale(
             scale: _holding ? 0.92 : 1.0,
             duration: const Duration(milliseconds: 90),
             child: _KeyPillVisual(
@@ -791,7 +792,7 @@ class _RepeatableArrowPillState extends State<_RepeatableArrowPill> {
                 color: _holding ? c.onAccent : c.star,
               ),
             ),
-          ),
+          )),
         ),
       ),
     );
@@ -830,7 +831,7 @@ class _CompactBarAction extends StatelessWidget {
               PulsarHaptics.tap();
               onTap();
             },
-            child: Container(
+            child: PulsarTapArea(child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
               decoration: BoxDecoration(
                 color: c.elevated,
@@ -861,7 +862,7 @@ class _CompactBarAction extends StatelessWidget {
                   ),
                 ],
               ),
-            ),
+            )),
           ),
         ),
       ),

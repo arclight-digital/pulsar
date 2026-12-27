@@ -32,29 +32,23 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
 
   int _tab = 0; // Phone-only: 0 = Terminal, 1 = Changes, 2 = Inbox
   int _reconnectNonce = 0;
-  bool _resumedEnded = false;
   bool? _wasDocked;
 
-  @override
-  void initState() {
-    super.initState();
-    if (widget.appState.hasPendingPaste(
-      widget.sessionName,
-      hostId: widget.host.id,
-    )) {
-      _resumedEnded = true;
-    }
-  }
+  /// The pooled terminal is open on this screen, so a redraw must not attach.
+  bool _terminalOpen = false;
+
+  bool get _resumedEnded =>
+      widget.appState.isResumed(widget.host.id, widget.sessionName);
+
+  void _resume() =>
+      widget.appState.resumeSession(widget.host.id, widget.sessionName);
 
   @override
   void didUpdateWidget(covariant SessionDetailScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.sessionName != widget.sessionName ||
         oldWidget.host.id != widget.host.id) {
-      _resumedEnded = widget.appState.hasPendingPaste(
-        widget.sessionName,
-        hostId: widget.host.id,
-      );
+      _terminalOpen = false;
     }
   }
 
@@ -169,8 +163,10 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
             host: widget.host,
             sessionName: session.name,
             transport: widget.appState.transportFor(widget.host),
+            reconnect: !_terminalOpen,
           )
         : null;
+    _terminalOpen = isLive;
 
     final centerStage = LayoutBuilder(
       builder: (context, constraints) {
@@ -191,7 +187,7 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
                           waitingMessages: unreadCount,
                           onContinue: () {
                             PulsarHaptics.tap();
-                            setState(() => _resumedEnded = true);
+                            _resume();
                           },
                           onArchive: () async {
                             await widget.appState.archiveSession(session);
@@ -256,9 +252,6 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
             text,
             hostId: widget.host.id,
           );
-          if (session.state == SessionState.ended && !_resumedEnded) {
-            setState(() => _resumedEnded = true);
-          }
           if (!dockedRail) {
             widget.appState.setRailOpen(false);
           }
@@ -470,7 +463,7 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
                     waitingMessages: unreadCount,
                     onContinue: () {
                       PulsarHaptics.tap();
-                      setState(() => _resumedEnded = true);
+                      _resume();
                     },
                     onArchive: () async {
                       await widget.appState.archiveSession(session);
@@ -499,10 +492,7 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
                     text,
                     hostId: widget.host.id,
                   );
-                  setState(() {
-                    _resumedEnded = true;
-                    _tab = 0;
-                  });
+                  setState(() => _tab = 0);
                 },
               ),
             _ => InboxView(
@@ -510,10 +500,7 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
                 host: widget.host,
                 session: session,
                 onJumpToTerminal: () {
-                  setState(() {
-                    _resumedEnded = true;
-                    _tab = 0;
-                  });
+                  setState(() => _tab = 0);
                 },
               ),
           },
@@ -604,8 +591,8 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
           case 'stop':
             await widget.appState.stopSession(session);
           case 'archive':
-            await widget.appState.archiveSession(session);
-            if (!widget.embedded && context.mounted) {
+            final archived = await widget.appState.archiveSession(session);
+            if (archived && !widget.embedded && context.mounted) {
               Navigator.of(context).pop();
             }
           case 'unarchive':
@@ -677,10 +664,10 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 4, 12, 8),
       child: Container(
-        padding: const EdgeInsets.all(4),
+        padding: const EdgeInsets.all(2),
         decoration: BoxDecoration(
           color: c.card,
-          borderRadius: BorderRadius.circular(16),
+          borderRadius: BorderRadius.circular(14),
           border: Border.all(color: c.border),
         ),
         child: Row(
@@ -701,7 +688,9 @@ class _SessionDetailScreenState extends State<SessionDetailScreen> {
                       },
                       child: AnimatedContainer(
                         duration: const Duration(milliseconds: 160),
-                        constraints: const BoxConstraints(minHeight: 40),
+                        constraints: const BoxConstraints(
+                          minHeight: PulsarTapArea.size,
+                        ),
                         padding: const EdgeInsets.symmetric(vertical: 8),
                         decoration: BoxDecoration(
                           color: _tab == i ? c.accentSoft : Colors.transparent,
@@ -792,7 +781,7 @@ class _HeaderToggleButton extends StatelessWidget {
           child: InkWell(
             borderRadius: BorderRadius.circular(10),
             onTap: onTap,
-            child: Container(
+            child: PulsarTapArea(child: Container(
               width: 34,
               height: 34,
               decoration: BoxDecoration(
@@ -827,7 +816,7 @@ class _HeaderToggleButton extends StatelessWidget {
                     ),
                 ],
               ),
-            ),
+            )),
           ),
         ),
       ),

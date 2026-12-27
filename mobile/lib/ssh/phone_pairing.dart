@@ -83,7 +83,7 @@ class PairingCode {
   }
 }
 
-enum PairingErrorKind { notACode, unreachable, refused, wrongHostKey }
+enum PairingErrorKind { notACode, unreachable, refused, wrongHostKey, changedHostKey }
 
 class PairingException implements Exception {
   final PairingErrorKind kind;
@@ -104,6 +104,8 @@ class PairingException implements Exception {
         return detail ?? 'The machine refused the pairing request.';
       case PairingErrorKind.wrongHostKey:
         return '${detail ?? 'The machine'} answered with a different host key than the one in the code, so nothing was sent. Pair on a network you trust.';
+      case PairingErrorKind.changedHostKey:
+        return "${detail ?? 'The machine'} answered with a different host key than the one saved, so the app didn't connect. Another device may have that address now. If you reinstalled the machine, pair it again, or use Forget host key under Edit machine.";
     }
   }
 

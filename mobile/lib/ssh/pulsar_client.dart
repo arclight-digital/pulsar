@@ -69,14 +69,52 @@ abstract class PulsarTransport {
   void dispose();
 }
 
+/// A remote `pulsar` command that failed, with what it said on stderr.
+class PulsarCommandException implements Exception {
+  final String message;
+  final int? exitCode;
+
+  const PulsarCommandException(this.message, {this.exitCode});
+
+  @override
+  String toString() => message;
+}
+
 // MARK: - Real SSH Client (`dartssh2`)
 
 class SSHPulsarClient implements PulsarTransport {
   final HostConfig host;
   SSHClient? _client;
   Future<SSHClient>? _connecting;
+  Timer? _livenessTimer;
+  bool _disposed = false;
 
-  SSHPulsarClient(this.host);
+  /// Told the fingerprint of a machine added by hand, on the first connection
+  /// that gets in.
+  final void Function(String fingerprint)? onHostKeySeen;
+  String? _seenHostKey;
+
+  /// How often to ask the machine for a sign of life, and how long to wait for
+  /// it. Without this a connection whose network went away looks connected
+  /// until TCP gives up, many minutes later: dartssh2's own keepalive waits
+  /// for its answer forever.
+  final Duration livenessInterval;
+  final Duration livenessTimeout;
+
+  /// For a command that hangs on a machine that does answer.
+  static const _commandTimeout = Duration(minutes: 2);
+
+  /// Replaces the SSH connection for one-shot commands in tests.
+  final Future<SSHRunResult> Function(String command)? _runOverride;
+
+  SSHPulsarClient(
+    this.host, {
+    this.onHostKeySeen,
+    this.livenessInterval = const Duration(seconds: 10),
+    this.livenessTimeout = const Duration(seconds: 20),
+    Future<SSHRunResult> Function(String command)? runCommand,
+  })  : _runOverride = runCommand,
+        _seenHostKey = host.seenHostKey;
 
   Future<SSHClient> _ensureConnected() async {
     final existing = _client;
@@ -90,20 +128,68 @@ class SSHPulsarClient implements PulsarTransport {
     _connecting = future;
     try {
       final connected = await future;
+      if (_disposed) {
+        connected.close();
+        throw const PulsarCommandException('The connection was closed.');
+      }
       _client = connected;
+      _watchLiveness(connected);
       return connected;
     } finally {
       _connecting = null;
     }
   }
 
+  void _watchLiveness(SSHClient client) {
+    _livenessTimer?.cancel();
+    var waiting = false;
+    _livenessTimer = Timer.periodic(livenessInterval, (timer) async {
+      if (client.isClosed) {
+        timer.cancel();
+        return;
+      }
+      if (waiting) return;
+      waiting = true;
+      try {
+        await client.ping().timeout(livenessTimeout);
+      } catch (_) {
+        // Ends its terminals and commands too, so they show as disconnected.
+        client.close();
+      } finally {
+        waiting = false;
+      }
+    });
+  }
+
+  /// Connects to the first of [addresses] that answers as this machine. An
+  /// address with a different host key is some other device's (a LAN address
+  /// on another network), so the next one still gets its turn.
+  static Future<T> firstReachable<T>(
+    List<String> addresses,
+    Future<T> Function(String address) connect,
+  ) async {
+    Object? wrongKey;
+    Object? lastError;
+    for (final address in addresses) {
+      try {
+        return await connect(address);
+      } on PairingException catch (e) {
+        wrongKey ??= e;
+      } catch (e) {
+        lastError = e;
+      }
+    }
+    throw wrongKey ??
+        lastError ??
+        const PairingException(PairingErrorKind.unreachable);
+  }
+
   Future<SSHClient> _connectFresh() async {
     final identities = await KeychainStore.sshIdentities(host.keyId);
     final addresses = host.allAddresses;
-    Object? lastError;
-
-    for (final address in addresses) {
+    return firstReachable(addresses, (address) async {
       var hostKeyMismatch = false;
+      String? presented;
       SSHClient? candidate;
       try {
         final socket = await SSHSocket.connect(
@@ -115,40 +201,73 @@ class SSHPulsarClient implements PulsarTransport {
           socket,
           username: host.username,
           identities: identities,
+          keepAliveInterval: null,
           onVerifyHostKey: (type, fingerprint) {
             final pinned = host.hostKey;
-            if (pinned == null || pinned.isEmpty) {
-              // Manually added host without pinned key
-              return true;
+            final bool ok;
+            if (pinned != null && pinned.isNotEmpty) {
+              ok = OpenSSHKeyCodec.verifyHostKey(
+                pinnedOpenSSHLine: pinned,
+                serverType: type,
+                serverFingerprint: fingerprint,
+              );
+            } else {
+              // Added by hand: the first key seen is the one to expect.
+              presented = OpenSSHKeyCodec.fingerprintLine(type, fingerprint);
+              ok = _seenHostKey == null || _seenHostKey == presented;
             }
-            final ok = OpenSSHKeyCodec.verifyHostKey(
-              pinnedOpenSSHLine: pinned,
-              serverType: type,
-              serverFingerprint: fingerprint,
-            );
             if (!ok) hostKeyMismatch = true;
             return ok;
           },
         );
         await candidate.authenticated.timeout(const Duration(seconds: 12));
-        return candidate;
-      } catch (e) {
+      } catch (_) {
         candidate?.close();
         if (hostKeyMismatch) {
-          throw PairingException(PairingErrorKind.wrongHostKey, address);
+          throw PairingException(PairingErrorKind.changedHostKey, address);
         }
-        lastError = e;
+        rethrow;
       }
-    }
-
-    if (lastError != null) throw lastError;
-    throw PairingException(PairingErrorKind.unreachable, host.hostname);
+      if (presented != null && _seenHostKey == null) {
+        _seenHostKey = presented;
+        if (!_disposed) onHostKeySeen?.call(presented!);
+      }
+      return candidate;
+    });
   }
 
   Future<String> _exec(String command) async {
-    final ssh = await _ensureConnected();
-    final bytes = await ssh.run(command);
-    return utf8.decode(bytes, allowMalformed: true);
+    final run = _runOverride;
+    final pending = run != null
+        ? run(command)
+        : (await _ensureConnected()).runWithResult(command);
+    final SSHRunResult result;
+    try {
+      result = await pending.timeout(_commandTimeout);
+    } on TimeoutException {
+      throw const PulsarCommandException(
+        'The command got no answer in 2 minutes.',
+      );
+    } on SSHStateError {
+      throw PulsarCommandException('Lost the connection to ${host.label}.');
+    }
+    // `SSHClient.run` drops the exit status and mixes stderr into the output,
+    // so a refused command would read as a success.
+    if (result.exitCode != 0) {
+      final said = utf8
+          .decode(result.stderr, allowMalformed: true)
+          .trim()
+          .replaceFirst(RegExp(r'^pulsar: '), '');
+      throw PulsarCommandException(
+        said.isNotEmpty
+            ? said
+            : result.exitCode == null
+                ? 'The connection closed before the command finished.'
+                : 'The command failed with exit status ${result.exitCode}.',
+        exitCode: result.exitCode,
+      );
+    }
+    return utf8.decode(result.stdout, allowMalformed: true);
   }
 
   @override
@@ -264,8 +383,10 @@ class SSHPulsarClient implements PulsarTransport {
     required String session,
     required String path,
   }) async {
+    // The app has asked already, and there is no terminal here for the CLI to
+    // ask on: without --yes it changes nothing.
     await _exec(
-      '/usr/bin/pulsar agent undo ${_shellQuote(session)} --file ${_shellQuote(path)}',
+      '/usr/bin/pulsar agent undo ${_shellQuote(session)} --file ${_shellQuote(path)} --yes',
     );
   }
 
@@ -390,6 +511,8 @@ class SSHPulsarClient implements PulsarTransport {
 
   @override
   void dispose() {
+    _disposed = true;
+    _livenessTimer?.cancel();
     _client?.close();
     _client = null;
   }
@@ -608,6 +731,7 @@ class DemoPulsarClient implements PulsarTransport {
         snapshots: 4,
         usage: const SessionUsage(
           context: 84200,
+          contextWindow: 200000,
           model: 'claude-opus-4',
           mode: 'acceptEdits',
         ),
@@ -628,6 +752,7 @@ class DemoPulsarClient implements PulsarTransport {
         snapshots: 2,
         usage: const SessionUsage(
           context: 158000,
+          contextWindow: 200000,
           model: 'claude-sonnet-4',
           mode: 'default',
         ),
@@ -645,7 +770,11 @@ class DemoPulsarClient implements PulsarTransport {
         dir: '/var/home/demo/projects/pulsar-site',
         conversation: 'demo-3',
         snapshots: 3,
-        usage: const SessionUsage(context: 42000, model: 'gpt-5-codex'),
+        usage: const SessionUsage(
+          context: 42000,
+          contextWindow: 272000,
+          model: 'gpt-5-codex',
+        ),
         title: 'Release notes draft',
         lastActive: now - 1800,
         project: '/var/home/demo/projects/pulsar-site',
@@ -663,6 +792,7 @@ class DemoPulsarClient implements PulsarTransport {
         snapshots: 2,
         usage: const SessionUsage(
           context: 112000,
+          contextWindow: 200000,
           model: 'claude-sonnet-4',
           mode: 'acceptEdits',
         ),
@@ -1061,6 +1191,7 @@ class DemoPulsarClient implements PulsarTransport {
         lastActive: now,
         usage: SessionUsage(
           context: nextCtx,
+          contextWindow: item.usage?.contextWindow,
           model: item.usage?.model ?? item.agent,
           mode: item.usage?.mode,
         ),

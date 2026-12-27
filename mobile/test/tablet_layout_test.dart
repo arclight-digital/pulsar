@@ -11,6 +11,7 @@ import 'package:pulsar_agents/theme/pulsar_theme.dart';
 import 'package:pulsar_agents/views/home_screen.dart';
 import 'package:pulsar_agents/views/session_detail_screen.dart';
 import 'package:pulsar_agents/views/terminal_view.dart';
+import 'package:pulsar_agents/views/toast_host.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xterm/xterm.dart';
 
@@ -210,6 +211,8 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         theme: PulsarTheme.build(Brightness.dark),
+        builder: (_, child) =>
+            PulsarToastHost(appState: state, child: child!),
         home: HomeScreen(appState: state, onConsumedPairCode: () {}),
       ),
     );
@@ -651,9 +654,10 @@ void main() {
 
     final titleFinder = find.text('Pulsar Agents');
     expect(titleFinder, findsOneWidget);
-    // Compact 32dp header buttons inside the 304dp sidebar leave >= 150dp for
-    // the title (Isophase Sans 17px bold needs about 114dp).
-    expect(tester.getSize(titleFinder).width, greaterThanOrEqualTo(150));
+    // Three 48dp header buttons inside the 304dp sidebar leave room for the
+    // title (Isophase Sans 17px bold needs about 114dp).
+    final title = find.ancestor(of: titleFinder, matching: find.byType(FittedBox));
+    expect(tester.getSize(title).width, greaterThanOrEqualTo(120));
 
     state.dispose();
   });
@@ -873,8 +877,10 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Open the Themes dialog on tablet from the sidebar header button
-    await tester.tap(find.byKey(const ValueKey('sidebar-theme-button')));
+    // Open the Themes dialog on tablet from the sidebar options menu
+    await tester.tap(find.byKey(const ValueKey('sidebar-options-menu')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('sidebar-theme-item')));
     await tester.pumpAndSettle();
 
     expect(find.byType(Dialog), findsOneWidget);

@@ -62,10 +62,14 @@ class TerminalPool {
 
   /// Acquires (or creates & connects) the pooled agent terminal for
   /// `(host, sessionName)` and marks it as the active visible view.
+  ///
+  /// [reconnect] attaches a dropped one again. A redraw of a terminal already
+  /// open passes false: its agent may have just quit, and attaching starts it.
   PooledTerminal acquireAgent({
     required HostConfig host,
     required String sessionName,
     required PulsarTransport transport,
+    bool reconnect = true,
   }) {
     final key = sessionPoolKey(host.id, sessionName);
     var entry = _agents.remove(key);
@@ -82,7 +86,8 @@ class TerminalPool {
         bridge: bridge,
       )..shown = true;
       unawaited(bridge.connect(transport, sessionName, viewTag: tag));
-    } else if (entry.bridge.status == TerminalConnectionStatus.disconnected) {
+    } else if (reconnect &&
+        entry.bridge.status == TerminalConnectionStatus.disconnected) {
       unawaited(
         entry.bridge.connect(
           transport,
@@ -239,6 +244,11 @@ class TerminalPool {
       _shells.remove(k)?.bridge.dispose();
     }
   }
+
+  /// Whether the active agent terminal has lost its stream.
+  bool get activeAgentDisconnected =>
+      _agents[_activeAgentKey]?.bridge.status ==
+      TerminalConnectionStatus.disconnected;
 
   /// Reconnects the currently active agent terminal if it dropped while backgrounded.
   void reconnectActiveIfDisconnected() {

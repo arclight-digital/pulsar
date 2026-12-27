@@ -126,6 +126,103 @@ diff --git a/README.md b/README.md
       expect(files.first.deletions, 1);
       expect(files.first.hunks.first.lines[2].newLine, 2);
     });
+
+    test('keeps every file and line git prints', () {
+      // Printed by git diff, not written by hand.
+      const sample = r'''
+diff --git "a/caf\303\251.txt" "b/caf\303\251.txt"
+index 587be6b..975fbec 100644
+--- "a/caf\303\251.txt"
++++ "b/caf\303\251.txt"
+@@ -1 +1 @@
+-x
++y
+diff --git a/ed it.txt b/ed ited.txt
+similarity index 87%
+rename from ed it.txt
+rename to ed ited.txt
+index 535d2b0..ef28dff 100644
+--- a/ed it.txt	
++++ b/ed ited.txt	
+@@ -5,4 +5,4 @@
+ 5
+ 6
+ 7
+-8
++9
+diff --git a/empty one b/empty one
+new file mode 100644
+index 0000000..e69de29
+diff --git a/gone file.txt b/gone file.txt
+deleted file mode 100644
+index 0abaeaa..0000000
+--- a/gone file.txt	
++++ /dev/null
+@@ -1 +0,0 @@
+-bye
+\ No newline at end of file
+diff --git a/logo.png b/logo.png
+index bdc955b..8835708 100644
+Binary files a/logo.png and b/logo.png differ
+diff --git a/my file.txt b/my file.txt
+new file mode 100644
+index 0000000..45b983b
+--- /dev/null
++++ b/my file.txt	
+@@ -0,0 +1 @@
++hi
+diff --git a/my pic.png b/my pic.png
+index bdc955b..a903574 100644
+Binary files a/my pic.png and b/my pic.png differ
+diff --git a/old.txt b/new.txt
+similarity index 100%
+rename from old.txt
+rename to new.txt
+diff --git a/q.sql b/q.sql
+index 9d42dad..c2f0549 100644
+--- a/q.sql
++++ b/q.sql
+@@ -1,3 +1,4 @@
+ a
+--- old comment
++++x;
++last
+ b
+diff --git a/run.sh b/run.sh
+old mode 100644
+new mode 100755
+''';
+      final files = {
+        for (final f in UnifiedDiffParser.parse(sample)) f.path: f,
+      };
+      expect(files.keys, [
+        'café.txt',
+        'ed ited.txt',
+        'empty one',
+        'gone file.txt',
+        'logo.png',
+        'my file.txt',
+        'my pic.png',
+        'new.txt',
+        'q.sql',
+        'run.sh',
+      ]);
+      String show(DiffLine l) => '${l.oldLine ?? ''}:${l.newLine ?? ''}:${l.text}';
+      expect(files['q.sql']!.hunks.single.lines.map(show), [
+        '1:1:a',
+        '2::-- old comment',
+        ':2:++x;',
+        ':3:last',
+        '3:4:b',
+      ]);
+      expect(files['gone file.txt']!.deletions, 1);
+      expect(files['ed ited.txt']!.renamedFrom, 'ed it.txt');
+      expect(files['ed ited.txt']!.additions, 1);
+      expect(files['new.txt']!.note, 'Renamed from old.txt');
+      expect(files['my pic.png']!.note, 'Binary file');
+      expect(files['run.sh']!.note, 'No lines changed');
+      expect(files['q.sql']!.note, isNull);
+    });
   });
 
   group('SessionGlyphSpec', () {

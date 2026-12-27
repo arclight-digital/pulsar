@@ -124,7 +124,7 @@ class _DiffViewState extends State<DiffView> {
       builder: (ctx) => AlertDialog(
         title: Text('Revert ${file.fileName}?'),
         content: Text(
-          'Restores ${file.path} to how it was before this session started (pulsar agent undo --file). Uncommitted changes in this file will be discarded.',
+          'Restores ${file.path} to how it was before this session started (pulsar agent undo --file). Uncommitted changes in this file will be discarded.${file.renamedFrom == null ? '' : ' Its old name, ${file.renamedFrom}, comes back.'}',
         ),
         actions: [
           TextButton(
@@ -140,11 +140,17 @@ class _DiffViewState extends State<DiffView> {
       ),
     );
     if (ok == true && mounted) {
-      final reverted = await widget.appState.revertFile(
-        host: widget.host,
-        session: widget.session,
-        path: file.path,
-      );
+      // The old name first: if the second step fails, the file is there twice
+      // and not gone.
+      var reverted = true;
+      for (final path in [?file.renamedFrom, file.path]) {
+        reverted = reverted &&
+            await widget.appState.revertFile(
+              host: widget.host,
+              session: widget.session,
+              path: path,
+            );
+      }
       if (reverted && mounted) {
         if (_inlineCommentTarget?.file.path == file.path) {
           setState(() {
@@ -172,8 +178,11 @@ class _DiffViewState extends State<DiffView> {
       PulsarHaptics.heavy();
       widget.appState.showToast('Sent comment to Inbox');
       await widget.appState.refresh(silent: true);
-    } catch (_) {
-      widget.appState.showToast('Could not send comment', isError: true);
+    } catch (e) {
+      widget.appState.showToast(
+        'Could not send comment: ${AppState.describeError(e)}',
+        isError: true,
+      );
     }
   }
 
@@ -351,7 +360,12 @@ class _DiffViewState extends State<DiffView> {
             ),
             child: Column(
               children: [
-                Row(
+                SizedBox(
+                  width: double.infinity,
+                  // The buttons go on a second line on a narrow phone.
+                  child: Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
                     SegmentedButton<bool>(
                       showSelectedIcon: false,
@@ -366,7 +380,9 @@ class _DiffViewState extends State<DiffView> {
                         _loadDiff();
                       },
                     ),
-                    const Spacer(),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
                     if (_files.length > 1)
                       PopupMenuButton<DiffFile>(
                         tooltip: 'Jump to file',
@@ -406,7 +422,10 @@ class _DiffViewState extends State<DiffView> {
                       },
                       icon: Icon(Icons.refresh, size: 20, color: c.dim),
                     ),
+                      ],
+                    ),
                   ],
+                  ),
                 ),
                 if (_files.isNotEmpty) ...[
                   const SizedBox(height: 8),
@@ -457,7 +476,7 @@ class _DiffViewState extends State<DiffView> {
     required int totalDel,
   }) {
     return Padding(
-      padding: const EdgeInsets.fromLTRB(10, 8, 6, 8),
+      padding: const EdgeInsets.fromLTRB(10, 2, 2, 6),
       child: Column(
         children: [
           Row(
@@ -465,10 +484,6 @@ class _DiffViewState extends State<DiffView> {
               Expanded(
                 child: SegmentedButton<bool>(
                   showSelectedIcon: false,
-                  style: const ButtonStyle(
-                    visualDensity: VisualDensity.compact,
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
                   segments: const [
                     ButtonSegment(value: false, label: Text('All changes')),
                     ButtonSegment(value: true, label: Text('Last turn')),
@@ -484,7 +499,6 @@ class _DiffViewState extends State<DiffView> {
               const SizedBox(width: 4),
               IconButton(
                 tooltip: _wrapLines ? 'Unwrap lines' : 'Wrap lines',
-                visualDensity: VisualDensity.compact,
                 onPressed: () {
                   PulsarHaptics.selection();
                   setState(() => _wrapLines = !_wrapLines);
@@ -497,7 +511,6 @@ class _DiffViewState extends State<DiffView> {
               ),
               IconButton(
                 tooltip: 'Reload changes',
-                visualDensity: VisualDensity.compact,
                 onPressed: () {
                   PulsarHaptics.tap();
                   _loadDiff();
@@ -507,9 +520,8 @@ class _DiffViewState extends State<DiffView> {
             ],
           ),
           if (_files.isNotEmpty) ...[
-            const SizedBox(height: 6),
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 2),
+              padding: const EdgeInsets.only(left: 2, right: 10),
               child: Row(
                 children: [
                   Text(
@@ -587,10 +599,7 @@ class _DiffViewState extends State<DiffView> {
                     setState(() => _selectedFileId = f.id);
                   },
                   child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 6,
-                    ),
+                    padding: const EdgeInsets.only(left: 10),
                     decoration: BoxDecoration(
                       color: selected ? c.accentSoft : Colors.transparent,
                       borderRadius: BorderRadius.circular(10),
@@ -650,12 +659,6 @@ class _DiffViewState extends State<DiffView> {
                         IconButton(
                           key: ValueKey('revert-file-${f.path}'),
                           tooltip: 'Revert ${f.fileName}',
-                          visualDensity: VisualDensity.compact,
-                          constraints: const BoxConstraints(
-                            minWidth: 28,
-                            minHeight: 28,
-                          ),
-                          padding: EdgeInsets.zero,
                           icon: Icon(
                             Icons.undo_rounded,
                             size: 16,
@@ -681,6 +684,8 @@ class _DiffViewState extends State<DiffView> {
                 Widget hunks() => Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
+                        if (activeFile.note != null)
+                          _buildFileNote(c, activeFile.note!),
                         for (final hunk in activeFile.hunks) ...[
                           Container(
                             width: _wrapLines ? double.infinity : null,
@@ -792,9 +797,6 @@ class _DiffViewState extends State<DiffView> {
               ),
               IconButton(
                 tooltip: 'Close comment',
-                visualDensity: VisualDensity.compact,
-                constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                padding: EdgeInsets.zero,
                 icon: Icon(Icons.close, size: 16, color: c.dim),
                 onPressed: () => setState(() {
                   _inlineCommentTarget = null;
@@ -943,6 +945,13 @@ class _DiffViewState extends State<DiffView> {
     );
   }
 
+  Widget _buildFileNote(PulsarColors c, String note) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      child: Text(note, style: TextStyle(fontSize: 12, color: c.dim)),
+    );
+  }
+
   Widget _buildFileCard(BuildContext context, DiffFile file, GlobalKey key) {
     final c = PulsarColors.of(context);
     final collapsed = _collapsed.contains(file.id);
@@ -952,6 +961,7 @@ class _DiffViewState extends State<DiffView> {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (file.note != null) _buildFileNote(c, file.note!),
           for (final hunk in file.hunks) ...[
             Container(
               width: _wrapLines ? double.infinity : null,
@@ -1003,8 +1013,8 @@ class _DiffViewState extends State<DiffView> {
               });
             },
             child: Container(
-              constraints: const BoxConstraints(minHeight: 46),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              constraints: const BoxConstraints(minHeight: 48),
+              padding: const EdgeInsets.only(left: 12),
               color: c.isDark ? c.card : c.surface,
               child: Row(
                 children: [
@@ -1063,12 +1073,6 @@ class _DiffViewState extends State<DiffView> {
                   const SizedBox(width: 4),
                   IconButton(
                     tooltip: 'Revert ${file.fileName}',
-                    visualDensity: VisualDensity.compact,
-                    constraints: const BoxConstraints(
-                      minWidth: 32,
-                      minHeight: 32,
-                    ),
-                    padding: EdgeInsets.zero,
                     icon: Icon(Icons.undo_rounded, size: 17, color: c.dim),
                     onPressed: () => _confirmRevertFile(file),
                   ),

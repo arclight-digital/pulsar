@@ -265,8 +265,9 @@ class _GlobalInboxScreenState extends State<GlobalInboxScreen> {
                   message: msg,
                   showRecipient: false,
                   onPaste: () async {
-                    await widget.appState.takeAndPasteMessage(msg);
-                    if (mounted) {
+                    final pasted =
+                        await widget.appState.takeAndPasteMessage(msg);
+                    if (pasted && mounted) {
                       _openSession(msg.to, hostId: msg.hostId ?? hostId);
                     }
                   },
@@ -330,8 +331,9 @@ class _GlobalInboxScreenState extends State<GlobalInboxScreen> {
           showRecipient: true,
           onPaste: msg.isWaiting
               ? () async {
-                  await widget.appState.takeAndPasteMessage(msg);
-                  if (mounted) {
+                  final pasted =
+                      await widget.appState.takeAndPasteMessage(msg);
+                  if (pasted && mounted) {
                     _openSession(msg.to, hostId: msg.hostId);
                   }
                 }

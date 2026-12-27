@@ -110,8 +110,8 @@ class _ShellSplitPanelState extends State<ShellSplitPanel> {
               ),
               // Compact shell tab bar matching desktop Agents' `.shell-tabs`
               Container(
-                height: 32,
-                padding: const EdgeInsets.symmetric(horizontal: 10),
+                height: PulsarTapArea.size + 1, // and the line under it
+                padding: const EdgeInsets.only(left: 10),
                 decoration: BoxDecoration(
                   color: c.surface,
                   border: Border(
@@ -168,12 +168,6 @@ class _ShellSplitPanelState extends State<ShellSplitPanel> {
                         ),
                         IconButton(
                           tooltip: 'Reconnect shell',
-                          visualDensity: VisualDensity.compact,
-                          constraints: const BoxConstraints(
-                            minWidth: 28,
-                            minHeight: 28,
-                          ),
-                          padding: EdgeInsets.zero,
                           icon: Icon(Icons.refresh, size: 15, color: c.dim),
                           onPressed: () {
                             PulsarHaptics.tap();
@@ -188,12 +182,6 @@ class _ShellSplitPanelState extends State<ShellSplitPanel> {
                         IconButton(
                           key: const ValueKey('pulsar-shell-split-close'),
                           tooltip: 'Hide shell',
-                          visualDensity: VisualDensity.compact,
-                          constraints: const BoxConstraints(
-                            minWidth: 28,
-                            minHeight: 28,
-                          ),
-                          padding: EdgeInsets.zero,
                           icon: Icon(Icons.close, size: 16, color: c.dim),
                           onPressed: () {
                             PulsarHaptics.selection();

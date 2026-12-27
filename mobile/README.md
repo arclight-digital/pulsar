@@ -13,8 +13,8 @@ implemented yet.
   or open `pulsar-pair://` links from the system camera on iOS and Android.
   Verifies and pins the machine's SSH host key before sending this device's
   Ed25519 public key (stored in iOS Keychain or Android Keystore via
-  `flutter_secure_storage`). Machines added by hand do not have their host key
-  pinned yet.
+  `flutter_secure_storage`). For a machine added by hand, the app saves the host
+  key it sees on the first connection and refuses a different one later.
 - **Sidebar and tablet layout:** Push navigation below 760dp, and a 3-pane
   desktop layout on iPad and Android tablets. The tablet sidebar collapses
   between 304dp and a 68dp icon rail, folds project groups, and supports an
@@ -54,16 +54,19 @@ implemented yet.
 - **Changes and Inbox:** Collapsible diff cards on phones and a sticky file
   list over unified diff in the tablet Changes rail, with `All changes` /
   `Last turn` scope, `Wrap lines` / `Unwrap lines` toggle, per-file `Revert`
-  (`pulsar agent undo <session> --file <path>` with confirmation), and
+  (`pulsar agent undo <session> --file <path> --yes`, after the app asks), and
   tap-a-line commenting (`Paste into prompt` or `Send to Inbox`). Messages sent
   from this app use sender name `mobile` and require messaging to be enabled on
   the machine (`pulsar agent messages`).
-- **Demo mode:** Starts with a sample machine so you can test the interface on
-  a simulator, emulator, or during store review without a Pulsar host.
+- **Demo mode:** Off by default. **Try demo mode** on the first screen, or
+  **Demo mode** in the options menu, adds a sample machine so you can test the
+  interface on a simulator, emulator, or during store review without a Pulsar
+  host. Pairing a real machine turns it off.
 
 ## Build and run
 
-1. Install Flutter (`>=3.24` / Dart `>=3.5`):
+1. Install Flutter 3.50.3, the version in `.flutter-version` that CI builds with
+   (`pubspec.yaml` accepts 3.47 or later with Dart 3.13 or later):
    - **Linux:** `mise use -g flutter` or install from [flutter.dev](https://flutter.dev)
    - **macOS:** `brew install --cask flutter`
 
@@ -130,7 +133,7 @@ Then run `flutter build appbundle --release` for Google Play.
 
 `.github/workflows/mobile-release.yml` runs on `workflow_dispatch` to build
 signed Android `.aab`/`.apk` artifacts on `ubuntu-latest` and archive + upload
-iOS builds to TestFlight via Apple cloud signing on `macos-15`.
+iOS builds to TestFlight via Apple cloud signing on `macos-26`.
 
 Repository secrets used by the workflow:
 

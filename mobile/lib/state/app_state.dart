@@ -48,7 +48,17 @@ class AppState extends ChangeNotifier {
   double _railWidth = 400.0;
   double _shellHeight = 220.0;
 
-  bool _isLoading = false;
+  /// Sessions that ended and that the user chose to continue: their terminal
+  /// attaches although the last list still says they ended.
+  final Set<String> _resumedKeys = {};
+
+  /// Goes up when what the lists should show changes (another machine, a
+  /// stopped session). A refresh that began before that is out of date.
+  int _viewEpoch = 0;
+  int _refreshSeq = 0;
+  int _appliedRefreshSeq = 0;
+
+  int _loadingCount = 0;
   String? _errorMessage;
   String? _toastMessage;
   bool _toastIsError = false;
@@ -70,7 +80,7 @@ class AppState extends ChangeNotifier {
   List<PulsarSession> get archivedSessions =>
       List.unmodifiable(_archivedSessions);
   List<PulsarMessage> get messages => List.unmodifiable(_messages);
-  bool get isLoading => _isLoading;
+  bool get isLoading => _loadingCount > 0;
   String? get errorMessage => _errorMessage;
   String? get toastMessage => _toastMessage;
   bool get toastIsError => _toastIsError;
@@ -164,8 +174,22 @@ class AppState extends ChangeNotifier {
   PulsarTransport transportFor(HostConfig host) {
     return _clients.putIfAbsent(
       host.id,
-      () => host.isDemo ? DemoPulsarClient() : SSHPulsarClient(host),
+      () => host.isDemo
+          ? DemoPulsarClient()
+          : SSHPulsarClient(
+              host,
+              onHostKeySeen: (key) => _saveSeenHostKey(host, key),
+            ),
     );
+  }
+
+  void _saveSeenHostKey(HostConfig host, String fingerprint) {
+    final idx = _realHosts.indexWhere((h) => h.id == host.id);
+    if (idx == -1) return;
+    _realHosts = [..._realHosts]
+      ..[idx] = _realHosts[idx].copyWith(seenHostKey: fingerprint);
+    notifyListeners();
+    unawaited(_persistHosts());
   }
 
   /// Registers a custom transport for a host (useful in tests and custom setups).
@@ -233,6 +257,19 @@ class AppState extends ChangeNotifier {
     _pollTimer = null;
   }
 
+  /// Drops what belongs to machines no longer shown, and any refresh still
+  /// under way for them.
+  void _viewChanged() {
+    _viewEpoch += 1;
+    final shown = allHostsMode
+        ? hosts.map((h) => h.id).toSet()
+        : {if (selectedHost != null) selectedHost!.id};
+    bool keep(String? hostId) => hostId == null || shown.contains(hostId);
+    _sessions = _sessions.where((s) => keep(s.hostId)).toList();
+    _archivedSessions = _archivedSessions.where((s) => keep(s.hostId)).toList();
+    _messages = _messages.where((m) => keep(m.hostId)).toList();
+  }
+
   void selectHost(String hostId) {
     if (hostId == HostConfig.demo.id && !_demoModeEnabled) {
       _demoModeEnabled = true;
@@ -242,6 +279,7 @@ class AppState extends ChangeNotifier {
     _selectedHostId = hostId;
     _destination = null;
     _errorMessage = null;
+    _viewChanged();
     terminalPool.markActiveAgent(null);
     notifyListeners();
     refresh();
@@ -267,6 +305,7 @@ class AppState extends ChangeNotifier {
       }
       _errorMessage = null;
     }
+    _viewChanged();
     notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_demoModePrefsKey, enabled);
@@ -278,22 +317,41 @@ class AppState extends ChangeNotifier {
     if (_allHostsMode) return;
     _allHostsMode = true;
     _errorMessage = null;
+    _viewChanged();
     notifyListeners();
     refresh();
   }
 
   void selectDestination(SidebarDestination? dest) {
     _destination = dest;
+    final openKey = dest is SessionDestination
+        ? sessionPoolKey(hostForDestination(dest)?.id ?? '', dest.sessionName)
+        : null;
+    _resumedKeys.removeWhere((k) => k != openKey);
     if (dest is SessionDestination) {
       final host = hostForDestination(dest);
       if (host != null) {
-        if (!_allHostsMode) _selectedHostId = host.id;
+        if (!_allHostsMode && _selectedHostId != host.id) {
+          _selectedHostId = host.id;
+          _viewChanged();
+        }
         terminalPool.markActiveAgent(sessionPoolKey(host.id, dest.sessionName));
       }
     } else {
       terminalPool.markActiveAgent(null);
     }
     notifyListeners();
+  }
+
+  bool isResumed(String hostId, String sessionName) =>
+      _resumedKeys.contains(sessionPoolKey(hostId, sessionName));
+
+  /// Continues a session that ended: its terminal attaches, which starts the
+  /// agent again.
+  void resumeSession(String hostId, String sessionName) {
+    if (_resumedKeys.add(sessionPoolKey(hostId, sessionName))) {
+      notifyListeners();
+    }
   }
 
   // MARK: - Tablet Layout & Sidebar Preferences
@@ -456,6 +514,12 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> refresh({bool silent = false}) async {
+    final epoch = _viewEpoch;
+    final seq = ++_refreshSeq;
+    // Down before the list is asked for, and still running in it: the
+    // connection dropped. One that goes down later may be an agent that quit,
+    // and attaching would start it again.
+    final terminalWasDown = terminalPool.activeAgentDisconnected;
     final targets = allHostsMode
         ? List<HostConfig>.of(hosts)
         : [if (selectedHost != null) selectedHost!];
@@ -469,7 +533,7 @@ class AppState extends ChangeNotifier {
     }
 
     if (!silent) {
-      _isLoading = true;
+      _loadingCount += 1;
       _errorMessage = null;
       for (final h in targets) {
         if (!h.isDemo) {
@@ -483,7 +547,7 @@ class AppState extends ChangeNotifier {
     final collectedArchived = <PulsarSession>[];
     final collectedMessages = <PulsarMessage>[];
     String? firstError;
-    var anySuccess = false;
+    final answered = <String>{};
 
     await Future.wait(targets.map((host) async {
       final client = transportFor(host);
@@ -511,15 +575,38 @@ class AppState extends ChangeNotifier {
           }
         }
         _connectionStates[host.id] = HostConnectionState.connected;
-        anySuccess = true;
+        answered.add(host.id);
       } catch (e) {
-        final msg = _formatError(e);
+        final msg = describeError(e);
         _connectionStates[host.id] = HostConnectionState.failed(msg);
         firstError ??= allHostsMode ? '${host.label}: $msg' : msg;
       }
     }));
 
-    if (anySuccess) {
+    if (!silent) _loadingCount -= 1;
+    if (epoch != _viewEpoch || seq < _appliedRefreshSeq) {
+      notifyListeners();
+      return;
+    }
+    _appliedRefreshSeq = seq;
+
+    if (answered.isNotEmpty) {
+      // One missed answer says nothing about that machine's sessions, and
+      // dropping them would close a terminal that is open.
+      bool missed(String? hostId) =>
+          hostId != null &&
+          !answered.contains(hostId) &&
+          targets.any((h) => h.id == hostId);
+      for (final s in collectedSessions) {
+        if (s.state != SessionState.ended) {
+          _resumedKeys.remove(sessionPoolKey(s.hostId!, s.name));
+        }
+      }
+      collectedSessions.addAll(_sessions.where((s) => missed(s.hostId)));
+      collectedArchived.addAll(
+        _archivedSessions.where((s) => missed(s.hostId)),
+      );
+      collectedMessages.addAll(_messages.where((m) => missed(m.hostId)));
       collectedSessions.sort((a, b) {
         final p = a.sortPriority.compareTo(b.sortPriority);
         if (p != 0) return p;
@@ -538,16 +625,21 @@ class AppState extends ChangeNotifier {
           findSession(dest.sessionName, hostId: dest.hostId) == null) {
         _destination = null;
         terminalPool.markActiveAgent(null);
+      } else if (terminalWasDown &&
+          selectedSession != null &&
+          answered.contains(selectedSession!.hostId) &&
+          selectedSession!.state != SessionState.ended) {
+        terminalPool.reconnectActiveIfDisconnected();
       }
     } else if (firstError != null && !silent) {
       _errorMessage = firstError;
     }
 
-    if (!silent) _isLoading = false;
     notifyListeners();
   }
 
-  static String _formatError(Object e) {
+  /// An error as one line for the user.
+  static String describeError(Object e) {
     final raw = e.toString().trim();
     if (raw.startsWith('Exception: ')) return raw.substring(11);
     return raw;
@@ -558,7 +650,7 @@ class AppState extends ChangeNotifier {
     _toastMessage = message;
     _toastIsError = isError;
     notifyListeners();
-    _toastTimer = Timer(const Duration(milliseconds: 2600), () {
+    _toastTimer = Timer(Duration(milliseconds: isError ? 5000 : 2600), () {
       _toastMessage = null;
       _toastIsError = false;
       notifyListeners();
@@ -594,6 +686,10 @@ class AppState extends ChangeNotifier {
       _pendingTerminalText[sessionName] = text;
     }
     _destination = SessionDestination(sessionName, hostId: effectiveHostId);
+    final pasteHostId = effectiveHostId ?? selectedHost?.id;
+    if (pasteHostId != null) {
+      _resumedKeys.add(sessionPoolKey(pasteHostId, sessionName));
+    }
     final label =
         findSession(sessionName, hostId: effectiveHostId)?.displayTitle ??
             sessionName;
@@ -611,14 +707,6 @@ class AppState extends ChangeNotifier {
     return _pendingTerminalText.remove(sessionName);
   }
 
-  bool hasPendingPaste(String sessionName, {String? hostId}) {
-    if (hostId != null &&
-        _pendingTerminalText.containsKey(_pasteKey(sessionName, hostId: hostId))) {
-      return true;
-    }
-    return _pendingTerminalText.containsKey(sessionName);
-  }
-
   // MARK: - Mutations
 
   Future<void> stopSession(PulsarSession session) async {
@@ -626,21 +714,37 @@ class AppState extends ChangeNotifier {
     if (host == null) return;
     try {
       await transportFor(host).stopSession(session.name);
+      // The list still says it runs. Drawn again like that, its terminal would
+      // attach, and attaching starts a stopped agent again.
+      _viewEpoch += 1;
+      _resumedKeys.remove(sessionPoolKey(host.id, session.name));
+      _sessions = [
+        for (final s in _sessions)
+          s.name == session.name && (s.hostId == null || s.hostId == host.id)
+              ? s.copyWith(state: SessionState.ended, clearWaitingFor: true)
+              : s,
+      ];
       terminalPool.removeSession(host.id, session.name);
       PulsarHaptics.heavy();
       showToast('Stopped ${session.displayTitle}');
       await refresh(silent: true);
     } catch (e) {
-      _errorMessage = e.toString();
-      notifyListeners();
+      showToast('Could not stop ${session.displayTitle}: ${describeError(e)}', isError: true);
     }
   }
 
-  Future<void> archiveSession(PulsarSession session) async {
+  Future<bool> archiveSession(PulsarSession session) async {
     final host = hostForSession(session);
-    if (host == null) return;
+    if (host == null) return false;
     try {
       await transportFor(host).archiveSession(session.name);
+      _viewEpoch += 1;
+      _resumedKeys.remove(sessionPoolKey(host.id, session.name));
+      _sessions = _sessions
+          .where((s) =>
+              s.name != session.name ||
+              (s.hostId != null && s.hostId != host.id))
+          .toList();
       terminalPool.removeSession(host.id, session.name);
       _shellOpenKeys.remove(sessionPoolKey(host.id, session.name));
       PulsarHaptics.tap();
@@ -652,9 +756,10 @@ class AppState extends ChangeNotifier {
       }
       showToast('Archived ${session.displayTitle}');
       await refresh(silent: true);
+      return true;
     } catch (e) {
-      _errorMessage = e.toString();
-      notifyListeners();
+      showToast('Could not archive ${session.displayTitle}: ${describeError(e)}', isError: true);
+      return false;
     }
   }
 
@@ -667,8 +772,7 @@ class AppState extends ChangeNotifier {
       showToast('Restored ${session.displayTitle}');
       await refresh(silent: true);
     } catch (e) {
-      _errorMessage = e.toString();
-      notifyListeners();
+      showToast('Could not restore ${session.displayTitle}: ${describeError(e)}', isError: true);
     }
   }
 
@@ -681,8 +785,7 @@ class AppState extends ChangeNotifier {
       showToast(title.isEmpty ? 'Reset session title' : 'Renamed to $title');
       await refresh(silent: true);
     } catch (e) {
-      _errorMessage = _formatError(e);
-      notifyListeners();
+      showToast('Could not rename ${session.displayTitle}: ${describeError(e)}', isError: true);
     }
   }
 
@@ -699,7 +802,7 @@ class AppState extends ChangeNotifier {
       await refresh(silent: true);
       return true;
     } catch (e) {
-      showToast('Could not revert file: ${_formatError(e)}', isError: true);
+      showToast('Could not revert file: ${describeError(e)}', isError: true);
       return false;
     }
   }
@@ -717,8 +820,7 @@ class AppState extends ChangeNotifier {
       PulsarHaptics.tap();
       await refresh(silent: true);
     } catch (e) {
-      _errorMessage = e.toString();
-      notifyListeners();
+      showToast('Could not update the Inbox: ${describeError(e)}', isError: true);
     }
   }
 
@@ -737,8 +839,7 @@ class AppState extends ChangeNotifier {
       );
       await refresh(silent: true);
     } catch (e) {
-      _errorMessage = e.toString();
-      notifyListeners();
+      showToast('Could not delete from the Inbox: ${describeError(e)}', isError: true);
     }
   }
 
@@ -758,9 +859,10 @@ class AppState extends ChangeNotifier {
     return out;
   }
 
-  Future<void> takeAndPasteMessage(PulsarMessage msg) async {
+  /// Whether the message was taken and is on its way into the prompt.
+  Future<bool> takeAndPasteMessage(PulsarMessage msg) async {
     final host = hostForMessage(msg);
-    if (host == null) return;
+    if (host == null) return false;
     try {
       final formatted = await transportFor(host).takeMessage(
         session: msg.to,
@@ -769,9 +871,10 @@ class AppState extends ChangeNotifier {
       final payload = formatted.trim().isEmpty ? msg.text : formatted;
       queueTerminalPaste(msg.to, payload, hostId: host.id);
       await refresh(silent: true);
+      return true;
     } catch (e) {
-      _errorMessage = e.toString();
-      notifyListeners();
+      showToast('Could not paste the message: ${describeError(e)}', isError: true);
+      return false;
     }
   }
 
@@ -802,6 +905,7 @@ class AppState extends ChangeNotifier {
     _selectedHostId = host.id;
     if (hosts.length <= 1) _allHostsMode = false;
     _destination = null;
+    _viewChanged();
     notifyListeners();
     await _persistHosts();
     if (disabledDemo) {
@@ -827,6 +931,7 @@ class AppState extends ChangeNotifier {
       _selectedHostId = hosts.firstOrNull?.id;
       _destination = null;
     }
+    _viewChanged();
     notifyListeners();
     await _persistHosts();
     await refresh();

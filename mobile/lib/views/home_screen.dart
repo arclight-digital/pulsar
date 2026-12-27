@@ -331,7 +331,6 @@ class _HomeScreenState extends State<HomeScreen> {
         listenable: widget.appState,
         builder: (context, _) {
           final wide = _isWide(context);
-          final toast = widget.appState.toastMessage;
           final compactSidebar = wide && widget.appState.sidebarCompact;
 
           Widget body = PulsarBackdrop(
@@ -361,11 +360,6 @@ class _HomeScreenState extends State<HomeScreen> {
                   )
                 else
                   _buildSidebar(context, isWide: false),
-                if (toast != null)
-                  PulsarToastBanner(
-                    text: toast,
-                    isError: widget.appState.toastIsError,
-                  ),
               ],
             ),
           );
@@ -499,7 +493,7 @@ class _HomeScreenState extends State<HomeScreen> {
               ),
               const SizedBox(height: 8),
               Text(
-                'Run pulsar agent pair on your desktop and scan the QR code, or add an SSH host by hand.',
+                'Run pulsar machine pair on your desktop and scan the QR code, or add an SSH host by hand.',
                 textAlign: TextAlign.center,
                 style: TextStyle(fontSize: 14, color: c.dim, height: 1.45),
               ),
@@ -547,16 +541,14 @@ class _HomeScreenState extends State<HomeScreen> {
       child: Column(
         children: [
           const SizedBox(height: 8),
-          Tooltip(
-            message: 'Expand sidebar (Cmd/Ctrl+Shift+B)',
-            child: IconButton(
-              key: const ValueKey('sidebar-collapse-toggle'),
-              onPressed: () {
-                PulsarHaptics.selection();
-                state.setSidebarCompact(false);
-              },
-              icon: Icon(Icons.view_sidebar_outlined, size: 20, color: c.dim),
-            ),
+          IconButton(
+            tooltip: 'Expand sidebar (Cmd/Ctrl+Shift+B)',
+            key: const ValueKey('sidebar-collapse-toggle'),
+            onPressed: () {
+              PulsarHaptics.selection();
+              state.setSidebarCompact(false);
+            },
+            icon: Icon(Icons.view_sidebar_outlined, size: 20, color: c.dim),
           ),
           const SizedBox(height: 4),
           _CompactRailButton(
@@ -633,27 +625,23 @@ class _HomeScreenState extends State<HomeScreen> {
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
               child: Divider(height: 1, color: c.border),
             ),
-            Tooltip(
-              message: 'Archived (${state.archivedSessions.length})',
-              child: IconButton(
-                onPressed: () {
-                  PulsarHaptics.selection();
-                  setState(() => _showArchived = true);
-                  state.setSidebarCompact(false);
-                },
-                icon: Icon(Icons.archive_outlined, size: 19, color: c.dim),
-              ),
-            ),
-          ],
-          Tooltip(
-            message: 'Themes',
-            child: IconButton(
+            IconButton(
+              tooltip: 'Archived (${state.archivedSessions.length})',
               onPressed: () {
                 PulsarHaptics.selection();
-                showThemePicker(context, state);
+                setState(() => _showArchived = true);
+                state.setSidebarCompact(false);
               },
-              icon: Icon(Icons.palette_outlined, size: 19, color: c.dim),
+              icon: Icon(Icons.archive_outlined, size: 19, color: c.dim),
             ),
+          ],
+          IconButton(
+            tooltip: 'Themes',
+            onPressed: () {
+              PulsarHaptics.selection();
+              showThemePicker(context, state);
+            },
+            icon: Icon(Icons.palette_outlined, size: 19, color: c.dim),
           ),
           const SizedBox(height: 6),
         ],
@@ -705,31 +693,19 @@ class _HomeScreenState extends State<HomeScreen> {
             child: Row(
               children: [
                 if (isWide) ...[
-                  Tooltip(
-                    message: 'Collapse sidebar',
-                    child: IconButton(
-                      key: const ValueKey('sidebar-collapse-toggle'),
-                      visualDensity: VisualDensity.compact,
-                      style: const ButtonStyle(
-                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      ),
-                      constraints: const BoxConstraints(
-                        minWidth: 32,
-                        minHeight: 36,
-                      ),
-                      padding: EdgeInsets.zero,
-                      onPressed: () {
-                        PulsarHaptics.selection();
-                        state.setSidebarCompact(true);
-                      },
-                      icon: Icon(
-                        Icons.view_sidebar_outlined,
-                        size: 19,
-                        color: c.dim,
-                      ),
+                  IconButton(
+                    key: const ValueKey('sidebar-collapse-toggle'),
+                    tooltip: 'Collapse sidebar',
+                    onPressed: () {
+                      PulsarHaptics.selection();
+                      state.setSidebarCompact(true);
+                    },
+                    icon: Icon(
+                      Icons.view_sidebar_outlined,
+                      size: 19,
+                      color: c.dim,
                     ),
                   ),
-                  const SizedBox(width: 4),
                 ] else ...[
                   SvgPicture.asset(
                     'assets/images/AgentsGlyph.svg',
@@ -739,39 +715,35 @@ class _HomeScreenState extends State<HomeScreen> {
                   const SizedBox(width: 10),
                 ],
                 Expanded(
-                  child: Text(
-                    'Pulsar Agents',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: PulsarFonts.displayStyle(
-                      size: isWide ? 17 : 22,
-                      weight: FontWeight.w700,
-                      color: c.star,
+                  child: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Text(
+                      'Pulsar Agents',
+                      style: PulsarFonts.displayStyle(
+                        size: isWide ? 17 : 22,
+                        weight: FontWeight.w700,
+                        color: c.star,
+                      ),
                     ),
                   ),
                 ),
-                IconButton(
-                  key: const ValueKey('sidebar-theme-button'),
-                  tooltip: 'Themes',
-                  visualDensity: VisualDensity.compact,
-                  style: const ButtonStyle(
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                // On a tablet there is no room for a fourth button beside the
+                // title, so Themes is in the options menu.
+                if (!isWide)
+                  IconButton(
+                    key: const ValueKey('sidebar-theme-button'),
+                    tooltip: 'Themes',
+                    onPressed: () {
+                      PulsarHaptics.selection();
+                      showThemePicker(context, state);
+                    },
+                    icon: Icon(
+                      Icons.palette_outlined,
+                      size: 21,
+                      color: c.dim,
+                    ),
                   ),
-                  constraints: BoxConstraints(
-                    minWidth: isWide ? 32 : 34,
-                    minHeight: 36,
-                  ),
-                  padding: EdgeInsets.zero,
-                  onPressed: () {
-                    PulsarHaptics.selection();
-                    showThemePicker(context, state);
-                  },
-                  icon: Icon(
-                    Icons.palette_outlined,
-                    size: isWide ? 19 : 21,
-                    color: c.dim,
-                  ),
-                ),
                 PopupMenuButton<String>(
                   key: const ValueKey('sidebar-options-menu'),
                   tooltip: isWide ? 'Sidebar options' : 'Options',
@@ -783,6 +755,8 @@ class _HomeScreenState extends State<HomeScreen> {
                         state.setAllProjectsCollapsed(true, sortedGroups);
                       case 'expand_all':
                         state.setAllProjectsCollapsed(false, sortedGroups);
+                      case 'themes':
+                        showThemePicker(context, state);
                       case 'pair':
                         _openHostEditor();
                       case 'demo_mode':
@@ -801,6 +775,12 @@ class _HomeScreenState extends State<HomeScreen> {
                       ),
                       const PopupMenuDivider(),
                     ],
+                    if (isWide)
+                      const PopupMenuItem(
+                        key: ValueKey('sidebar-theme-item'),
+                        value: 'themes',
+                        child: Text('Themes'),
+                      ),
                     const PopupMenuItem(
                       value: 'pair',
                       child: Text('Pair a Pulsar machine'),
@@ -813,8 +793,8 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                   ],
                   child: SizedBox(
-                    width: isWide ? 32 : 34,
-                    height: 36,
+                    width: PulsarTapArea.size,
+                    height: PulsarTapArea.size,
                     child: Center(
                       child: Icon(
                         Icons.more_horiz,
@@ -827,15 +807,6 @@ class _HomeScreenState extends State<HomeScreen> {
                 IconButton(
                   key: const ValueKey('sidebar-new-session-button'),
                   tooltip: 'New session',
-                  visualDensity: VisualDensity.compact,
-                  style: const ButtonStyle(
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  constraints: BoxConstraints(
-                    minWidth: isWide ? 32 : 36,
-                    minHeight: 36,
-                  ),
-                  padding: EdgeInsets.zero,
                   onPressed: state.selectedHost == null ? null : _openNewSession,
                   icon: Icon(
                     isWide ? Icons.add : Icons.add_comment_outlined,
@@ -1105,7 +1076,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         onTap: () =>
                             setState(() => _showArchived = !_showArchived),
                         child: ConstrainedBox(
-                          constraints: const BoxConstraints(minHeight: 44),
+                          constraints: const BoxConstraints(minHeight: 48),
                           child: Padding(
                             padding: const EdgeInsets.symmetric(
                               horizontal: 6,
@@ -1200,8 +1171,8 @@ class _CompactRailButton extends StatelessWidget {
             borderRadius: BorderRadius.circular(14),
             onTap: onTap,
             child: Container(
-              width: 44,
-              height: 44,
+              width: 48,
+              height: 48,
               decoration: BoxDecoration(
                 color: selected ? c.accentSoft : Colors.transparent,
                 borderRadius: BorderRadius.circular(14),
@@ -1268,7 +1239,8 @@ class _ProjectGroupHeader extends StatelessWidget {
         child: InkWell(
           borderRadius: BorderRadius.circular(10),
           onTap: onToggle,
-          child: Padding(
+          child: Container(
+            constraints: const BoxConstraints(minHeight: PulsarTapArea.size),
             padding: const EdgeInsets.fromLTRB(6, 5, 4, 7),
             child: Row(
               children: [
@@ -1391,7 +1363,7 @@ class _MachineStrip extends StatelessWidget {
                   onAdd();
                 },
                 child: Container(
-                  constraints: const BoxConstraints(minHeight: 46),
+                  constraints: const BoxConstraints(minHeight: 48),
                   padding: const EdgeInsets.symmetric(
                     horizontal: 15,
                     vertical: 10,
@@ -1440,7 +1412,7 @@ class _MachineStrip extends StatelessWidget {
           borderRadius: BorderRadius.circular(999),
           onTap: onSelectAll,
           child: Container(
-            constraints: const BoxConstraints(minHeight: 46),
+            constraints: const BoxConstraints(minHeight: 48),
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
             decoration: BoxDecoration(
               color: allHostsMode ? c.accentSoft : c.card,
@@ -1504,7 +1476,7 @@ class _MachineStrip extends StatelessWidget {
           onTap: () => onSelect(host.id),
           onLongPress: () => _showHostMenu(context, host),
           child: Container(
-            constraints: const BoxConstraints(minHeight: 46),
+            constraints: const BoxConstraints(minHeight: 48),
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
             decoration: BoxDecoration(
               color: selected ? c.accentSoft : c.card,
@@ -1666,7 +1638,7 @@ class _TriageStrip extends StatelessWidget {
                 borderRadius: BorderRadius.circular(999),
                 onTap: onNextWaiting,
                 child: Container(
-                  constraints: const BoxConstraints(minHeight: 40),
+                  constraints: const BoxConstraints(minHeight: 48),
                   padding:
                       const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                   decoration: BoxDecoration(
@@ -1716,7 +1688,7 @@ class _TriageStrip extends StatelessWidget {
                 borderRadius: BorderRadius.circular(999),
                 onTap: onOpenInbox,
                 child: Container(
-                  constraints: const BoxConstraints(minHeight: 40),
+                  constraints: const BoxConstraints(minHeight: 48),
                   padding:
                       const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                   decoration: BoxDecoration(

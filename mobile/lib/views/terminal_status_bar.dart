@@ -83,8 +83,8 @@ class TerminalStatusBar extends StatelessWidget {
         },
         child: Container(
           width: double.infinity,
-          constraints: const BoxConstraints(minHeight: 30),
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+          constraints: const BoxConstraints(minHeight: PulsarTapArea.size),
+          padding: const EdgeInsets.symmetric(horizontal: 10),
           decoration: BoxDecoration(
             border: Border(
               top: BorderSide(color: c.border, width: 1),
@@ -208,8 +208,8 @@ class TerminalStatusBar extends StatelessWidget {
       child: Container(
         key: const ValueKey('pulsar-terminal-status-bar'),
         width: double.infinity,
-        constraints: const BoxConstraints(minHeight: 32),
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+        constraints: const BoxConstraints(minHeight: PulsarTapArea.size),
+        padding: const EdgeInsets.symmetric(horizontal: 10),
         decoration: BoxDecoration(
           border: Border(
             top: BorderSide(color: c.border, width: 1),
@@ -225,8 +225,10 @@ class TerminalStatusBar extends StatelessWidget {
                   PulsarHaptics.selection();
                   _showDetailsSheet(context);
                 },
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 2),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(
+                    minHeight: PulsarTapArea.size,
+                  ),
                   child: Row(
                     children: [
                       Flexible(
@@ -414,8 +416,7 @@ class TerminalStatusBar extends StatelessWidget {
                       PulsarHaptics.selection();
                       _showDetailsSheet(context);
                     },
-                    child: Padding(
-                      padding: const EdgeInsets.all(4),
+                    child: PulsarTapArea(
                       child: Icon(
                         Icons.info_outline,
                         size: 14,
@@ -496,7 +497,7 @@ class TerminalStatusBar extends StatelessWidget {
               PulsarHaptics.tap();
               onReconnect();
             },
-            child: Container(
+            child: PulsarTapArea(child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
               decoration: BoxDecoration(
                 color: c.orangeSoft,
@@ -528,7 +529,7 @@ class TerminalStatusBar extends StatelessWidget {
                   ),
                 ],
               ),
-            ),
+            )),
           ),
         );
 
@@ -753,7 +754,7 @@ class _StatusToggleChip extends StatelessWidget {
               PulsarHaptics.selection();
               onTap();
             },
-            child: Container(
+            child: PulsarTapArea(child: Container(
               padding: EdgeInsets.symmetric(
                 horizontal: showLabel ? 7 : 5,
                 vertical: 3,
@@ -788,7 +789,7 @@ class _StatusToggleChip extends StatelessWidget {
                   ],
                 ],
               ),
-            ),
+            )),
           ),
         ),
       ),

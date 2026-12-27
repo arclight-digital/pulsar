@@ -138,6 +138,18 @@ abstract final class OpenSSHKeyCodec {
     }
   }
 
+  /// `"ssh-ed25519 SHA256:..."` for a key a server presented, from what
+  /// `dartssh2` hands its host key callback: that text as UTF-8 bytes, or the
+  /// raw hash in some versions.
+  static String fingerprintLine(String type, Uint8List fingerprint) {
+    if (fingerprint.length > 32) {
+      final text = utf8.decode(fingerprint).trim().replaceAll('=', '');
+      return '$type ${text.startsWith('SHA256:') ? text : 'SHA256:$text'}';
+    }
+    final hash = fingerprint.length == 16 ? 'MD5' : 'SHA256';
+    return '$type $hash:${base64Encode(fingerprint).replaceAll('=', '')}';
+  }
+
   /// Decodes base64url with or without trailing `=` padding.
   static Uint8List? decodeBase64Url(String input) {
     var normalized = input.replaceAll('-', '+').replaceAll('_', '/');

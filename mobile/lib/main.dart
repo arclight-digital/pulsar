@@ -5,6 +5,7 @@ import 'ssh/phone_pairing.dart';
 import 'state/app_state.dart';
 import 'theme/pulsar_theme.dart';
 import 'views/home_screen.dart';
+import 'views/toast_host.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -79,6 +80,10 @@ class _PulsarAgentsAppState extends State<PulsarAgentsApp>
           themeMode: _appState.effectiveThemeMode,
           theme: PulsarTheme.build(Brightness.light, themeId: _appState.themeId),
           darkTheme: PulsarTheme.build(Brightness.dark, themeId: _appState.themeId),
+          builder: (context, child) => PulsarToastHost(
+            appState: _appState,
+            child: child!,
+          ),
           home: HomeScreen(
             appState: _appState,
             pendingPairCode: _pendingPairCode,

@@ -16,6 +16,41 @@ enum TerminalConnectionStatus { connecting, connected, disconnected }
 
 enum TerminalArrow { up, down, left, right }
 
+/// xterm's own paste (a hardware keyboard's shortcut) wraps the text without
+/// cleaning it, or sends it bare, so it goes through the bridge instead.
+class _PasteGuardedTerminal extends Terminal {
+  void Function(String text)? onPaste;
+
+  _PasteGuardedTerminal({super.maxLines});
+
+  @override
+  void paste(String text) => onPaste?.call(text);
+}
+
+class _TerminalSink implements Sink<String> {
+  final Terminal terminal;
+
+  _TerminalSink(this.terminal);
+
+  @override
+  void add(String data) => terminal.write(data);
+
+  @override
+  void close() {}
+}
+
+/// What to send for pasted [text]: no control characters but tab and newline,
+/// and more than one line in bracketed paste. The text can come from another
+/// agent. An end-of-paste sequence or a carriage return left in it would
+/// submit what follows as the user's own prompt.
+String terminalPastePayload(String text) {
+  final clean = text
+      .replaceAll('\r\n', '\n')
+      .replaceAll('\r', '\n')
+      .replaceAll(RegExp(r'[\x00-\x08\x0B-\x1F\x7F-\x9F]'), '');
+  return clean.contains('\n') ? '\x1B[200~$clean\x1B[201~' : clean;
+}
+
 /// Bridges `package:xterm` with `PulsarTransport.attachTerminal`, managing
 /// sticky Ctrl/Alt modifiers, bracketed paste, remote tmux/SGR scrolling,
 /// resizing, and keyboard focus.
@@ -32,6 +67,7 @@ class TerminalControllerBridge extends ChangeNotifier {
   bool _altArmed = false;
   bool _scrolledBack = false;
   bool _connecting = false;
+  int _streamSeq = 0;
   bool _disposed = false;
   TerminalStreamHandle? _handle;
   int _cols = 80;
@@ -41,7 +77,9 @@ class TerminalControllerBridge extends ChangeNotifier {
   VoidCallback? _onCloseKeyboard;
   VoidCallback? _onResetInputBuffer;
 
-  TerminalControllerBridge() : terminal = Terminal(maxLines: 5000) {
+  TerminalControllerBridge()
+      : terminal = _PasteGuardedTerminal(maxLines: 5000) {
+    (terminal as _PasteGuardedTerminal).onPaste = sendPaste;
     focusNode.addListener(_onFocusChanged);
     terminal.onOutput = _handleTerminalOutput;
     terminal.onResize = (w, h, _, __) {
@@ -81,91 +119,85 @@ class TerminalControllerBridge extends ChangeNotifier {
     PulsarTransport transport,
     String sessionName, {
     String? viewTag,
-  }) async {
-    if (_connecting || _disposed) return;
-    _connecting = true;
-    _setStatus(TerminalConnectionStatus.connecting);
-    try {
-      await disconnect(resetStatus: false);
-      final initialCols = _cols.clamp(20, 400);
-      final initialRows = _rows.clamp(6, 200);
-      final stream = await transport.attachTerminal(
+  }) {
+    return _open(
+      'connection failed',
+      (cols, rows, onOutput, onClose) => transport.attachTerminal(
         session: sessionName,
-        cols: initialCols,
-        rows: initialRows,
+        cols: cols,
+        rows: rows,
         viewTag: viewTag,
-        onOutput: (bytes) {
-          if (_disposed) return;
-          terminal.write(utf8.decode(bytes, allowMalformed: true));
-        },
-        onClose: () {
-          if (_disposed) return;
-          _setStatus(TerminalConnectionStatus.disconnected);
-        },
-      );
-      if (_disposed) {
-        await stream.close();
-        return;
-      }
-      _handle = stream;
-      final curCols = _cols.clamp(20, 400);
-      final curRows = _rows.clamp(6, 200);
-      if (curCols != initialCols || curRows != initialRows) {
-        stream.resize(curCols, curRows);
-      }
-      _scrolledBack = false;
-      _onResetInputBuffer?.call();
-      _setStatus(TerminalConnectionStatus.connected);
-    } catch (e) {
-      if (!_disposed) {
-        terminal.write('\r\n[connection failed: $e]\r\n');
-        _setStatus(TerminalConnectionStatus.disconnected);
-      }
-    } finally {
-      _connecting = false;
-    }
+        onOutput: onOutput,
+        onClose: onClose,
+      ),
+    );
   }
 
-  Future<void> connectShell(
-    PulsarTransport transport,
-    String directory,
+  Future<void> connectShell(PulsarTransport transport, String directory) {
+    return _open(
+      'shell failed',
+      (cols, rows, onOutput, onClose) => transport.openShell(
+        directory: directory,
+        cols: cols,
+        rows: rows,
+        onOutput: onOutput,
+        onClose: onClose,
+      ),
+    );
+  }
+
+  Future<void> _open(
+    String failure,
+    Future<TerminalStreamHandle> Function(
+      int cols,
+      int rows,
+      void Function(Uint8List) onOutput,
+      void Function() onClose,
+    ) open,
   ) async {
     if (_connecting || _disposed) return;
     _connecting = true;
     _setStatus(TerminalConnectionStatus.connecting);
+    // A stream that was replaced can still answer: only the newest one counts.
+    final stream = ++_streamSeq;
+    var closed = false;
+    // One decoder for the whole stream, because a packet can end in the
+    // middle of a character.
+    final decoder = const Utf8Decoder(allowMalformed: true)
+        .startChunkedConversion(_TerminalSink(terminal));
     try {
       await disconnect(resetStatus: false);
       final initialCols = _cols.clamp(20, 400);
       final initialRows = _rows.clamp(6, 200);
-      final stream = await transport.openShell(
-        directory: directory,
-        cols: initialCols,
-        rows: initialRows,
-        onOutput: (bytes) {
-          if (_disposed) return;
-          terminal.write(utf8.decode(bytes, allowMalformed: true));
+      final handle = await open(
+        initialCols,
+        initialRows,
+        (bytes) {
+          if (_disposed || stream != _streamSeq) return;
+          decoder.add(bytes);
         },
-        onClose: () {
-          if (_disposed) return;
+        () {
+          if (_disposed || stream != _streamSeq) return;
+          closed = true;
           _setStatus(TerminalConnectionStatus.disconnected);
         },
       );
       if (_disposed) {
-        await stream.close();
+        await handle.close();
         return;
       }
-      _handle = stream;
+      _handle = handle;
       final curCols = _cols.clamp(20, 400);
       final curRows = _rows.clamp(6, 200);
       if (curCols != initialCols || curRows != initialRows) {
-        stream.resize(curCols, curRows);
+        handle.resize(curCols, curRows);
       }
       _scrolledBack = false;
       _onResetInputBuffer?.call();
-      _setStatus(TerminalConnectionStatus.connected);
+      if (!closed) _setStatus(TerminalConnectionStatus.connected);
     } catch (e) {
       if (!_disposed) {
-        terminal.write('\r\n[shell failed: $e]\r\n');
+        terminal.write('\r\n[$failure: $e]\r\n');
         _setStatus(TerminalConnectionStatus.disconnected);
       }
     } finally {
@@ -244,8 +276,7 @@ class TerminalControllerBridge extends ChangeNotifier {
   void sendSmartPaste(String text) {
     _leaveScrollbackBeforeInput();
     clearModifiers();
-    final payload = text.contains('\n') ? '\x1B[200~$text\x1B[201~' : text;
-    _sendRawString(payload);
+    _sendRawString(terminalPastePayload(text));
   }
 
   /// Mirrors desktop Pulsar Agents `logic::remote_wheel`: sends both an SGR
@@ -337,8 +368,7 @@ class TerminalControllerBridge extends ChangeNotifier {
   void sendPaste(String text) {
     _leaveScrollbackBeforeInput();
     clearModifiers();
-    final payload = text.contains('\n') ? '\x1B[200~$text\x1B[201~' : text;
-    sendString(payload);
+    sendString(terminalPastePayload(text));
   }
 
   void showKeyboard() {

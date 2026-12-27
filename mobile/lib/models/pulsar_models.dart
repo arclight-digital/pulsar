@@ -1,6 +1,8 @@
 // Core data models matching `pulsar agent sessions --json`,
 // `pulsar agent inbox --everyone --json`, and `pulsar agent diff <session>`.
 
+import 'dart:convert';
+
 class HostConfig {
   final String id;
   final String label;
@@ -12,6 +14,10 @@ class HostConfig {
 
   /// Pinned SSH host key ("ssh-ed25519 AAAA..."), set by QR pairing.
   final String? hostKey;
+
+  /// Fingerprint of the host key seen on the first connection
+  /// ("ssh-ed25519 SHA256:..."), for a machine added by hand.
+  final String? seenHostKey;
 
   /// Fallback addresses from the pairing code (LAN, .local, Tailscale).
   final List<String> otherAddresses;
@@ -25,6 +31,7 @@ class HostConfig {
     this.keyId = 'pulsar-default-ed25519',
     this.isDemo = false,
     this.hostKey,
+    this.seenHostKey,
     this.otherAddresses = const [],
   });
 
@@ -48,6 +55,7 @@ class HostConfig {
     String? keyId,
     bool? isDemo,
     String? hostKey,
+    String? seenHostKey,
     bool clearHostKey = false,
     List<String>? otherAddresses,
   }) {
@@ -60,6 +68,7 @@ class HostConfig {
       keyId: keyId ?? this.keyId,
       isDemo: isDemo ?? this.isDemo,
       hostKey: clearHostKey ? null : (hostKey ?? this.hostKey),
+      seenHostKey: seenHostKey ?? this.seenHostKey,
       otherAddresses: otherAddresses ?? this.otherAddresses,
     );
   }
@@ -73,6 +82,7 @@ class HostConfig {
         'keyID': keyId,
         'isDemo': isDemo,
         if (hostKey != null) 'hostKey': hostKey,
+        if (seenHostKey != null) 'seenHostKey': seenHostKey,
         if (otherAddresses.isNotEmpty) 'otherAddresses': otherAddresses,
       };
 
@@ -86,6 +96,7 @@ class HostConfig {
       keyId: json['keyID'] as String? ?? 'pulsar-default-ed25519',
       isDemo: json['isDemo'] as bool? ?? false,
       hostKey: json['hostKey'] as String?,
+      seenHostKey: json['seenHostKey'] as String?,
       otherAddresses: (json['otherAddresses'] as List<dynamic>?)
               ?.whereType<String>()
               .toList() ??
@@ -153,10 +164,19 @@ final class LauncherDestination extends SidebarDestination {
 
 class SessionUsage {
   final double? context;
+
+  /// Size of the model's context window, when the machine reports one. The
+  /// same model comes with different windows, so its name can't tell.
+  final double? contextWindow;
   final String? model;
   final String? mode;
 
-  const SessionUsage({this.context, this.model, this.mode});
+  const SessionUsage({
+    this.context,
+    this.contextWindow,
+    this.model,
+    this.mode,
+  });
 
   factory SessionUsage.fromJson(Map<String, dynamic> json) {
     final rawMode = json['mode'];
@@ -174,6 +194,7 @@ class SessionUsage {
     }
     return SessionUsage(
       context: (json['context'] as num?)?.toDouble(),
+      contextWindow: (json['window'] as num?)?.toDouble(),
       model: json['model'] as String?,
       mode: parsedMode,
     );
@@ -223,16 +244,6 @@ class SessionUsage {
             lower.contains('bypass');
         return (label: m, warn: warn);
     }
-  }
-
-  double? get contextWindow {
-    final m = model?.toLowerCase() ?? '';
-    if (m.isEmpty) return null;
-    if (m.contains('1m') || m.contains('gemini')) return 1000000;
-    if (m.contains('codex') || m.contains('gpt-5') || m.contains('o3')) {
-      return 272000;
-    }
-    return 200000;
   }
 
   double? get contextPercent {
@@ -560,13 +571,28 @@ class DiffHunk {
 class DiffFile {
   final String id;
   final String path;
+
+  /// What it was called before, when the change renamed it.
+  final String? renamedFrom;
+  final bool isBinary;
   final List<DiffHunk> hunks;
 
   const DiffFile({
     required this.id,
     required this.path,
+    this.renamedFrom,
+    this.isBinary = false,
     required this.hunks,
   });
+
+  /// What changed, for a change that has no lines to show or that the lines
+  /// don't tell.
+  String? get note {
+    if (renamedFrom != null) return 'Renamed from $renamedFrom';
+    if (isBinary) return 'Binary file';
+    if (hunks.isEmpty) return 'No lines changed';
+    return null;
+  }
 
   String get fileName {
     final idx = path.lastIndexOf('/');
@@ -590,106 +616,174 @@ class DiffFile {
 }
 
 abstract final class UnifiedDiffParser {
+  static final _hunkHeader =
+      RegExp(r'^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@');
+
   static List<DiffFile> parse(String raw) {
     final files = <DiffFile>[];
-    String? currentPath;
-    var currentHunks = <DiffHunk>[];
-    String? currentHunkHeader;
-    var currentLines = <DiffLine>[];
+    String? path;
+    String? renamedFrom;
+    var isBinary = false;
+    var hunks = <DiffHunk>[];
+    var lines = <DiffLine>[];
     var oldNum = 0;
     var newNum = 0;
+    // Lines the current hunk still has. Only its header says where it ends:
+    // a removed "-- x" reads "--- x", like a file header.
+    var oldLeft = 0;
+    var newLeft = 0;
     var lineIndex = 0;
 
-    void flushHunk() {
-      if (currentHunkHeader != null) {
-        currentHunks.add(DiffHunk(
-          id: '${currentPath ?? ''}-${currentHunks.length}',
-          header: currentHunkHeader!,
-          lines: currentLines,
-        ));
-      }
-      currentHunkHeader = null;
-      currentLines = <DiffLine>[];
-    }
-
     void flushFile() {
-      flushHunk();
-      if (currentPath != null && currentHunks.isNotEmpty) {
+      final p = path;
+      if (p != null) {
         files.add(DiffFile(
-          id: currentPath!,
-          path: currentPath!,
-          hunks: currentHunks,
+          id: p,
+          path: p,
+          renamedFrom: renamedFrom,
+          isBinary: isBinary,
+          hunks: hunks,
         ));
       }
-      currentPath = null;
-      currentHunks = <DiffHunk>[];
+      path = null;
+      renamedFrom = null;
+      isBinary = false;
+      hunks = <DiffHunk>[];
+      oldLeft = 0;
+      newLeft = 0;
     }
 
     for (final line in raw.split('\n')) {
-      final clean = line.endsWith('\r') ? line.substring(0, line.length - 1) : line;
-      if (clean.startsWith('diff --git ')) {
-        flushFile();
-        final parts = clean.split(' ');
-        if (parts.isNotEmpty) {
-          final bPart = parts.last;
-          currentPath = bPart.startsWith('b/') ? bPart.substring(2) : bPart;
-        }
-      } else if (clean.startsWith('+++ b/')) {
-        currentPath = clean.substring(6);
-      } else if (clean.startsWith('@@ ')) {
-        flushHunk();
-        currentHunkHeader = clean;
-        final starts = _parseHunkStarts(clean);
-        oldNum = starts.$1;
-        newNum = starts.$2;
-      } else if (currentHunkHeader != null) {
+      final clean =
+          line.endsWith('\r') ? line.substring(0, line.length - 1) : line;
+
+      // Every line of a hunk starts with one of these, so anything else means
+      // the hunk was cut short.
+      if ((oldLeft > 0 || newLeft > 0) &&
+          clean.isNotEmpty &&
+          !r' +-\'.contains(clean[0])) {
+        oldLeft = 0;
+        newLeft = 0;
+      }
+      if (oldLeft > 0 || newLeft > 0) {
+        final mark = clean.isEmpty ? ' ' : clean[0];
+        final text = clean.isEmpty ? '' : clean.substring(1);
+        final kind = switch (mark) {
+          '+' => DiffLineKind.added,
+          '-' => DiffLineKind.removed,
+          ' ' => DiffLineKind.context,
+          _ => null, // "\ No newline at end of file"
+        };
+        if (kind == null) continue;
         lineIndex += 1;
-        if (clean.startsWith('+') && !clean.startsWith('+++')) {
-          currentLines.add(DiffLine(
-            id: 'l-$lineIndex',
-            kind: DiffLineKind.added,
-            newLine: newNum,
-            text: clean.substring(1),
-          ));
-          newNum += 1;
-        } else if (clean.startsWith('-') && !clean.startsWith('---')) {
-          currentLines.add(DiffLine(
-            id: 'l-$lineIndex',
-            kind: DiffLineKind.removed,
-            oldLine: oldNum,
-            text: clean.substring(1),
-          ));
+        final inOld = kind != DiffLineKind.added;
+        final inNew = kind != DiffLineKind.removed;
+        lines.add(DiffLine(
+          id: 'l-$lineIndex',
+          kind: kind,
+          oldLine: inOld ? oldNum : null,
+          newLine: inNew ? newNum : null,
+          text: text,
+        ));
+        if (inOld) {
           oldNum += 1;
-        } else if (clean.startsWith(' ')) {
-          currentLines.add(DiffLine(
-            id: 'l-$lineIndex',
-            kind: DiffLineKind.context,
-            oldLine: oldNum,
-            newLine: newNum,
-            text: clean.substring(1),
-          ));
-          oldNum += 1;
-          newNum += 1;
+          oldLeft -= 1;
         }
+        if (inNew) {
+          newNum += 1;
+          newLeft -= 1;
+        }
+        continue;
+      }
+
+      final hunk = _hunkHeader.firstMatch(clean);
+      if (hunk != null) {
+        oldNum = int.parse(hunk.group(1)!);
+        oldLeft = int.parse(hunk.group(2) ?? '1');
+        newNum = int.parse(hunk.group(3)!);
+        newLeft = int.parse(hunk.group(4) ?? '1');
+        lines = <DiffLine>[];
+        hunks.add(DiffHunk(
+          id: '${path ?? ''}-${hunks.length}',
+          header: clean,
+          lines: lines,
+        ));
+      } else if (clean.startsWith('diff --git ')) {
+        flushFile();
+        path = _pathFromGitLine(clean.substring(11));
+      } else if (clean.startsWith('--- ') || clean.startsWith('+++ ')) {
+        final name = _unquote(clean.substring(4));
+        // A deleted file has no new name, and a new file no old one.
+        if (name != '/dev/null') path = _stripPrefix(name);
+      } else if (clean.startsWith('rename from ')) {
+        renamedFrom = _unquote(clean.substring(12));
+      } else if (clean.startsWith('rename to ')) {
+        path = _unquote(clean.substring(10));
+      } else if (clean.startsWith('copy to ')) {
+        path = _unquote(clean.substring(8));
+      } else if (clean.startsWith('Binary files ')) {
+        isBinary = true;
       }
     }
     flushFile();
     return files;
   }
 
-  static (int, int) _parseHunkStarts(String header) {
-    var oldStart = 1;
-    var newStart = 1;
-    for (final part in header.split(' ')) {
-      if (part.startsWith('-')) {
-        final num = part.substring(1).split(',').first;
-        oldStart = int.tryParse(num) ?? 1;
-      } else if (part.startsWith('+')) {
-        final num = part.substring(1).split(',').first;
-        newStart = int.tryParse(num) ?? 1;
+  /// The path in `a/x b/x`. Names with spaces aren't quoted there, but both
+  /// halves are the same: a rename says its names on lines of their own.
+  static String _pathFromGitLine(String names) {
+    if (names.endsWith('"')) {
+      final start = names.lastIndexOf(' "');
+      if (start != -1) return _stripPrefix(_unquote(names.substring(start + 1)));
+    }
+    final half = names.length ~/ 2;
+    if (names.length.isOdd &&
+        names[half] == ' ' &&
+        _stripPrefix(names.substring(0, half)) ==
+            _stripPrefix(names.substring(half + 1))) {
+      return _stripPrefix(names.substring(half + 1));
+    }
+    return _stripPrefix(names.substring(names.lastIndexOf(' ') + 1));
+  }
+
+  static String _stripPrefix(String name) =>
+      name.startsWith('a/') || name.startsWith('b/') ? name.substring(2) : name;
+
+  static const _escapes = {
+    'a': 0x07,
+    'b': 0x08,
+    't': 0x09,
+    'n': 0x0A,
+    'v': 0x0B,
+    'f': 0x0C,
+    'r': 0x0D,
+  };
+
+  /// A name as git prints it: in quotes with C escapes (`\303\251` for é)
+  /// when it has other than plain characters, and with a tab after it when it
+  /// has a space.
+  static String _unquote(String name) {
+    final n = name.endsWith('\t') ? name.substring(0, name.length - 1) : name;
+    if (n.length < 2 || !n.startsWith('"') || !n.endsWith('"')) return n;
+    final bytes = <int>[];
+    final body = n.substring(1, n.length - 1);
+    for (var i = 0; i < body.length; i++) {
+      if (body[i] != r'\' || i + 1 >= body.length) {
+        bytes.addAll(utf8.encode(body[i]));
+        continue;
+      }
+      i += 1;
+      final octal = i + 3 <= body.length
+          ? int.tryParse(body.substring(i, i + 3), radix: 8)
+          : null;
+      if (octal != null) {
+        bytes.add(octal & 0xFF);
+        i += 2;
+      } else {
+        bytes.add(_escapes[body[i]] ?? body.codeUnitAt(i));
       }
     }
-    return (oldStart, newStart);
+    return utf8.decode(bytes, allowMalformed: true);
   }
 }
 

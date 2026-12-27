@@ -567,6 +567,24 @@ class PulsarGlass extends StatelessWidget {
 }
 
 /// Floating confirmation or error toast pill at top of screen.
+/// Gives a control drawn smaller than a fingertip a 48 px area to tap. Goes
+/// inside the `InkWell`, around what it draws.
+class PulsarTapArea extends StatelessWidget {
+  static const double size = 48;
+
+  final Widget child;
+
+  const PulsarTapArea({super.key, required this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    return ConstrainedBox(
+      constraints: const BoxConstraints(minWidth: size, minHeight: size),
+      child: Center(widthFactor: 1, heightFactor: 1, child: child),
+    );
+  }
+}
+
 class PulsarToastBanner extends StatelessWidget {
   final String text;
   final bool isError;

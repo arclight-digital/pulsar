@@ -38,6 +38,8 @@ class _HostEditorSheetState extends State<HostEditorSheet> {
   late final TextEditingController _userCtrl;
 
   String _publicKey = '';
+  bool _keyUnreadable = false;
+  late String? _seenHostKey = widget.existing?.seenHostKey;
   bool _copied = false;
   bool _showManual = false;
   bool _pairing = false;
@@ -70,8 +72,29 @@ class _HostEditorSheetState extends State<HostEditorSheet> {
   Future<void> _loadPublicKey() async {
     try {
       final key = await KeychainStore.openSSHPublicKey(_keyId);
-      if (mounted) setState(() => _publicKey = key);
-    } catch (_) {}
+      if (mounted) {
+        setState(() {
+          _publicKey = key;
+          _keyUnreadable = false;
+        });
+      }
+    } catch (_) {
+      if (mounted) setState(() => _keyUnreadable = true);
+    }
+  }
+
+  Future<void> _replaceKey() async {
+    PulsarHaptics.tap();
+    try {
+      await KeychainStore.replaceKeyPair(_keyId);
+    } catch (e) {
+      widget.appState.showToast(
+        'Could not create a new key: ${AppState.describeError(e)}',
+        isError: true,
+      );
+      return;
+    }
+    await _loadPublicKey();
   }
 
   @override
@@ -159,14 +182,16 @@ class _HostEditorSheetState extends State<HostEditorSheet> {
         (existing.hostname == trimmedHost ||
             existing.otherAddresses.contains(trimmedHost));
 
+    final port = int.tryParse(_portCtrl.text.trim()) ?? 22;
     final config = HostConfig(
       id: existing?.id ?? DateTime.now().microsecondsSinceEpoch.toString(),
       label: _labelCtrl.text.trim().isEmpty ? trimmedHost : _labelCtrl.text.trim(),
       hostname: trimmedHost,
-      port: int.tryParse(_portCtrl.text.trim()) ?? 22,
+      port: port,
       username: trimmedUser,
       keyId: _keyId,
       hostKey: sameMachine ? existing.hostKey : null,
+      seenHostKey: sameMachine && existing.port == port ? _seenHostKey : null,
       otherAddresses: sameMachine
           ? existing.otherAddresses.where((a) => a != trimmedHost).toList()
           : const [],
@@ -264,11 +289,13 @@ class _HostEditorSheetState extends State<HostEditorSheet> {
                   padding: const EdgeInsets.all(16),
                   children: [
                     if (!isEdit) ...[
+                      if (_keyUnreadable) _buildUnreadableKeyCard(c),
                       if (_confirming != null && !_pairing)
                         _buildConfirmCard(c, _confirming!),
                       _buildPairCard(c),
                       const SizedBox(height: 14),
                     ],
+                    if (isEdit && _keyUnreadable) _buildUnreadableKeyCard(c),
                     if (isEdit || _showManual)
                       _buildManualForm(c)
                     else
@@ -321,6 +348,71 @@ class _HostEditorSheetState extends State<HostEditorSheet> {
         minChildSize: 0.45,
         maxChildSize: 0.94,
         builder: (context, scrollCtrl) => buildBody(scrollCtrl),
+      ),
+    );
+  }
+
+  Widget _buildUnreadableKeyCard(PulsarColors c) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 14),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: c.redSoft,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: c.red.withValues(alpha: 0.45)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            "This device's SSH key can't be read",
+            style: PulsarFonts.displayStyle(size: 14, color: c.star),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            'Machines you paired before need pairing again after you create a new key.',
+            style: TextStyle(fontSize: 12, color: c.dim),
+          ),
+          const SizedBox(height: 10),
+          OutlinedButton(
+            key: const ValueKey('replace-ssh-key'),
+            onPressed: _replaceKey,
+            child: const Text('Create a new key'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSeenHostKey(PulsarColors c) {
+    final seen = _seenHostKey;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            seen == null
+                ? "The app saves the machine's host key the first time it connects, and won't connect if the key is different later. Make the first connection on a network you trust, or pair with a code, which checks the key the first time too."
+                : 'Host key saved on the first connection',
+            style: TextStyle(fontSize: 12, color: c.dim),
+          ),
+          if (seen != null) ...[
+            const SizedBox(height: 4),
+            SelectableText(
+              seen,
+              style: PulsarFonts.monoStyle(size: 11, color: c.dim),
+            ),
+            TextButton(
+              key: const ValueKey('forget-host-key'),
+              onPressed: () {
+                PulsarHaptics.tap();
+                setState(() => _seenHostKey = null);
+              },
+              child: const Text('Forget host key'),
+            ),
+          ],
+        ],
       ),
     );
   }
@@ -513,6 +605,7 @@ class _HostEditorSheetState extends State<HostEditorSheet> {
           ],
         ),
         const SizedBox(height: 14),
+        if (hostKey == null) _buildSeenHostKey(c),
         if (hostKey != null)
           Container(
             padding: const EdgeInsets.all(14),
@@ -569,7 +662,11 @@ class _HostEditorSheetState extends State<HostEditorSheet> {
                 ),
                 const SizedBox(height: 6),
                 SelectableText(
-                  _publicKey.isEmpty ? 'Generating Ed25519 key…' : _publicKey,
+                  _keyUnreadable
+                      ? 'No readable key on this device.'
+                      : _publicKey.isEmpty
+                          ? 'Generating Ed25519 key…'
+                          : _publicKey,
                   style: PulsarFonts.monoStyle(size: 11, color: c.muted),
                 ),
                 const SizedBox(height: 8),
