@@ -138,6 +138,7 @@ pub struct Agents {
     pub inbox_over: gtk::Overlay,
     pub disk: Rc<DiskButton>,
     pub foot: gtk::Box,
+    pub foot_group: gtk::SizeGroup,
     pub title: HeaderTitle,
     pub head_line: gtk::Box,
     pub rail_toggle: gtk::ToggleButton,
@@ -277,10 +278,7 @@ impl Agents {
         side_stack.add_named(&list_scroll, Some("list"));
         let archived_button = gtk::Button::builder()
             .css_classes(["flat", "footer-button"])
-            .margin_start(4)
-            .margin_end(4)
-            .margin_bottom(4)
-            .margin_top(4)
+            .valign(gtk::Align::Center)
             .visible(false)
             .build();
         let compact_new = gtk::Button::builder()
@@ -461,6 +459,12 @@ impl Agents {
         let status = StatusBar::new(me.clone());
         center.append(&status.outer);
         let rail = Rail::new(me.clone());
+        // Keep the sidebar footer, status bar, and Changes rail footer on one
+        // continuous bottom seam across font sizes, scaling, and themes.
+        let foot_group = gtk::SizeGroup::new(gtk::SizeGroupMode::Vertical);
+        foot_group.add_widget(&foot);
+        foot_group.add_widget(&status.outer);
+        foot_group.add_widget(&rail.foot);
         // pin_sidebar keeps libadwaita from auto-opening the Changes rail when
         // widening past the 1000sp breakpoint; shrinking below it still tucks
         // an open rail away via connect_collapsed_notify below.
@@ -813,6 +817,7 @@ impl Agents {
             inbox_over,
             disk,
             foot,
+            foot_group,
             title,
             head_line,
             rail_toggle,
@@ -1056,13 +1061,16 @@ impl Agents {
         self.fold.set_tooltip_text(Some(if on { "Widen the List (Ctrl+Shift+B)" } else { "Narrow the List (Ctrl+Shift+B)" }));
         self.archived_label();
         self.foot.set_orientation(if on { gtk::Orientation::Vertical } else { gtk::Orientation::Horizontal });
+        self.foot.set_spacing(if on { 2 } else { 0 });
+        let in_group = self.foot_group.widgets().iter().any(|w| w == self.foot.upcast_ref::<gtk::Widget>());
+        if on && in_group {
+            self.foot_group.remove_widget(&self.foot);
+        } else if !on && !in_group {
+            self.foot_group.add_widget(&self.foot);
+        }
         self.disk.set_compact(on);
         // one tight, centered column of icons
         self.archived_button.set_halign(if on { gtk::Align::Center } else { gtk::Align::Fill });
-        self.archived_button.set_margin_start(if on { 0 } else { 4 });
-        self.archived_button.set_margin_end(if on { 0 } else { 4 });
-        self.archived_button.set_margin_top(if on { 0 } else { 4 });
-        self.archived_button.set_margin_bottom(if on { 4 } else { 4 });
         if on {
             self.window.add_css_class("compact")
         } else {

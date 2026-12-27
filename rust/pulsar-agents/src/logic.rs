@@ -154,7 +154,7 @@ pub const CSS: &str = r#"
 .pulsar-agents .dot.waiting
     { background-color: @accent_color; box-shadow: 0 0 7px alpha(@accent_color, .65); }
 
-.pulsar-agents .side-foot { box-shadow: inset 0 1px 0 alpha(currentColor, .08); padding: 2px 4px; }
+.pulsar-agents .side-foot { box-shadow: inset 0 1px 0 alpha(currentColor, .08); padding: 4px 6px; }
 .pulsar-agents scrolledwindow.sessions-scroll > undershoot.top {
     box-shadow: inset 0 1px 0 rgba(0, 0, 12, .12);
     background: linear-gradient(to bottom, rgba(0, 0, 12, .16) 0px, rgba(0, 0, 12, .06) 8px, transparent 20px);
@@ -173,9 +173,11 @@ pub const CSS: &str = r#"
         background: linear-gradient(to top, rgba(0, 0, 0, .54) 0px, rgba(0, 0, 0, .24) 9px, transparent 24px);
     }
 }
-.pulsar-agents .footer-button { font-size: .84em; font-weight: 500; color: alpha(currentColor, .58); border-radius: 8px; }
+.pulsar-agents .footer-button { font-size: .84em; font-weight: 500; color: alpha(currentColor, .58); border-radius: 8px;
+                                 min-height: 26px; padding: 2px 8px; }
 .pulsar-agents .footer-button:hover { color: currentColor; background-color: alpha(currentColor, .06); }
 .pulsar-agents .disk-button { font-size: .84em; font-weight: 500; color: alpha(currentColor, .58); border-radius: 8px; }
+.pulsar-agents .disk-button > button { min-height: 26px; padding: 2px 8px; }
 .pulsar-agents .disk-button:hover { color: currentColor; background-color: alpha(currentColor, .06); }
 .pulsar-agents .disk-button.low { color: @warning_color; }
 .pulsar-agents .disk-button.critical { color: @error_color; font-weight: 600; }
@@ -236,7 +238,7 @@ pub const CSS: &str = r#"
 .pulsar-agents levelbar.meter.full block.filled { background-color: @error_color; }
 .pulsar-agents levelbar.meter block.empty { background: none; }
 
-.pulsar-agents .statusbar { padding: 5px 8px 6px 8px; font-size: .84em; min-height: 32px; }
+.pulsar-agents .statusbar { padding: 4px 8px; font-size: .84em; min-height: 30px; }
 .pulsar-agents .statusbar .seg { padding: 0 11px; border-right: 1px solid alpha(currentColor, .09); }
 .pulsar-agents .statusbar .seg:last-child { border-right: none; }
 .pulsar-agents .statusbar .dim { color: alpha(currentColor, .62); border-right: none; padding: 0 8px; }
@@ -260,7 +262,8 @@ pub const CSS: &str = r#"
 .pulsar-agents .statusbar .scratch-btn.critical { color: @error_color; font-weight: 600; }
 
 .pulsar-agents .rail-head { padding: 6px 10px; }
-.pulsar-agents .rail-foot { padding: 6px 10px; box-shadow: inset 0 1px 0 alpha(currentColor, .08); }
+.pulsar-agents .rail-foot { padding: 4px 8px; box-shadow: inset 0 1px 0 alpha(currentColor, .08); }
+.pulsar-agents .rail-foot button { min-height: 26px; padding: 2px 8px; }
 .pulsar-agents .files row { padding: 5px 8px; border-radius: 8px; transition: background-color 120ms ease-out; }
 .pulsar-agents .files row:hover { background-color: alpha(currentColor, .05); }
 .pulsar-agents .badge { font-family: monospace; font-weight: 700; font-size: .78em; min-width: 18px;

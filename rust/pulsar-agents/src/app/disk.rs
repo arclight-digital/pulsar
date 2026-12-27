@@ -69,9 +69,7 @@ impl DiskButton {
             .child(&bx)
             .popover(&pop)
             .css_classes(["flat", "disk-button"])
-            .margin_start(4)
-            .margin_bottom(4)
-            .margin_top(4)
+            .valign(gtk::Align::Center)
             .build();
         let d = Rc::new(DiskButton {
             win,
@@ -119,8 +117,6 @@ impl DiskButton {
         let a = if on { gtk::Align::Center } else { gtk::Align::Fill };
         self.bx.set_halign(a);
         self.widget.set_halign(a);
-        self.widget.set_margin_start(if on { 0 } else { 4 });
-        self.widget.set_margin_bottom(if on { 0 } else { 4 });
     }
 
     pub fn refresh(&self) {

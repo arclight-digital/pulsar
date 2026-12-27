@@ -765,6 +765,83 @@ fn the_narrowed_list_is_70_wide_a_banner_that_isnt_shown_takes_no_room_in_it(e: 
     a.window.destroy();
 }
 
+fn bottom_bars_share_one_height_when_expanded_and_compact_footer_does_not_stretch_status_bar(e: &Env) {
+    e.sessions(
+        r#"[{"name": "a1", "agent": "claude", "state": "running", "project": "/a", "started": 100}, {"name": "arch1", "agent": "claude", "state": "ended", "archived": 90, "project": "/a", "started": 80}]"#,
+    );
+    let a = e.window();
+    assert!(until(|| a.sessions.borrow().contains("arch1")), "never listed");
+    a.window.set_default_size(1400, 900);
+    a.window.present();
+    a.show_session("a1", false);
+    a.rail_toggle.set_active(true);
+    let bounds = |w: &gtk::Widget| w.compute_bounds(&a.window);
+    assert!(
+        until(|| {
+            let (Some(sf), Some(sb), Some(rf)) = (
+                bounds(a.foot.upcast_ref()),
+                bounds(a.status.outer.upcast_ref()),
+                bounds(a.rail.foot.upcast_ref()),
+            ) else {
+                return false;
+            };
+            a.status.outer.is_visible()
+                && sf.height() > 0.0
+                && (sf.height() - sb.height()).abs() < 0.5
+                && (rf.height() - sb.height()).abs() < 0.5
+                && (sf.y() - sb.y()).abs() < 0.5
+                && (rf.y() - sb.y()).abs() < 0.5
+        }),
+        "expanded bottom bars differ: side={:?} status={:?} rail={:?}",
+        bounds(a.foot.upcast_ref()),
+        bounds(a.status.outer.upcast_ref()),
+        bounds(a.rail.foot.upcast_ref())
+    );
+    let expanded_h = bounds(a.status.outer.upcast_ref()).unwrap().height();
+    // Narrowing stacks the sidebar footer vertically; removing it from the
+    // SizeGroup keeps the status bar and rail footer at their single-row height.
+    a.set_compact(true);
+    assert!(!a.foot_group.widgets().iter().any(|w| w == a.foot.upcast_ref::<gtk::Widget>()));
+    assert!(
+        until(|| {
+            let (Some(sb), Some(rf)) = (
+                bounds(a.status.outer.upcast_ref()),
+                bounds(a.rail.foot.upcast_ref()),
+            ) else {
+                return false;
+            };
+            (sb.height() - expanded_h).abs() < 0.5 && (rf.height() - expanded_h).abs() < 0.5
+        }),
+        "compact sidebar stretched status/rail: status={:?} rail={:?} (was {})",
+        bounds(a.status.outer.upcast_ref()),
+        bounds(a.rail.foot.upcast_ref()),
+        expanded_h
+    );
+    // Widening re-links all three bottom bars on one horizontal seam.
+    a.set_compact(false);
+    assert!(a.foot_group.widgets().iter().any(|w| w == a.foot.upcast_ref::<gtk::Widget>()));
+    assert!(
+        until(|| {
+            let (Some(sf), Some(sb), Some(rf)) = (
+                bounds(a.foot.upcast_ref()),
+                bounds(a.status.outer.upcast_ref()),
+                bounds(a.rail.foot.upcast_ref()),
+            ) else {
+                return false;
+            };
+            (sf.height() - sb.height()).abs() < 0.5
+                && (rf.height() - sb.height()).abs() < 0.5
+                && (sf.y() - sb.y()).abs() < 0.5
+                && (rf.y() - sb.y()).abs() < 0.5
+        }),
+        "widened bottom bars differ: side={:?} status={:?} rail={:?}",
+        bounds(a.foot.upcast_ref()),
+        bounds(a.status.outer.upcast_ref()),
+        bounds(a.rail.foot.upcast_ref())
+    );
+    a.window.destroy();
+}
+
 fn sidebar_v2_shows_agent_tags_context_pct_project_counts_and_filters_sessions(e: &Env) {
     e.sessions(
         r#"[{"name": "a1", "title": "Fix login", "agent": "claude", "state": "waiting", "staged": 2, "project": "/a", "started": 100, "usage": {"context": 820000, "model": "claude-opus-5-5"}}, {"name": "a2", "title": "Docs pass", "agent": "agy", "state": "running", "project": "/a", "started": 99}, {"name": "b1", "title": "Site hero", "agent": "codex", "state": "waiting", "project": "/b", "started": 98}]"#,
@@ -1059,6 +1136,7 @@ fn main() {
     let cases: Vec<Case> = vec![
         ("Preferences: phones are listed, and Pair a Phone shows the code until the phone uses it ...", preferences_phones_are_listed_and_pair_a_phone_shows_the_code_until_the_phone_uses_it_closing_first_cancels_it),
         ("the narrowed list is 70 wide ...", the_narrowed_list_is_70_wide_a_banner_that_isnt_shown_takes_no_room_in_it),
+        ("bottom bars share one height when expanded ...", bottom_bars_share_one_height_when_expanded_and_compact_footer_does_not_stretch_status_bar),
         ("sidebar v2 shows agent tags, context %, counts, and filters ...", sidebar_v2_shows_agent_tags_context_pct_project_counts_and_filters_sessions),
         ("sidebar scroll shadows only appear when overflowing in that direction ...", sidebar_scroll_shadows_only_appear_when_overflowing_in_that_direction),
         ("expanding or collapsing a group keeps the sidebar's scroll position", expanding_or_collapsing_a_group_keeps_the_sidebars_scroll_position),

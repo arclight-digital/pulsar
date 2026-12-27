@@ -45,6 +45,7 @@ pub struct Rail {
     pub file_rows: RefCell<Vec<(gtk::ListBoxRow, Option<String>)>>,
     pub revert: gtk::Button,
     pub target: gtk::Label,
+    pub foot: gtk::Box,
     pub snaps: gtk::ListBox,
     pub snap_note: gtk::Label,
     pub widget: gtk::Box,
@@ -101,6 +102,7 @@ impl Rail {
             .icon_name("chat-message-new-symbolic")
             .popover(&comment_pop)
             .tooltip_text("Click a changed line to comment")
+            .valign(gtk::Align::Center)
             .build();
         // the line a comment would go on, as the cursor moves; a right-click
         // or Enter on a changed line opens the comment for it
@@ -109,7 +111,7 @@ impl Rail {
         view.add_controller(rclick.clone());
         let vkeys = gtk::EventControllerKey::new();
         view.add_controller(vkeys.clone());
-        let revert = gtk::Button::builder().label("Revert File").css_classes(["flat"]).sensitive(false).build();
+        let revert = gtk::Button::builder().label("Revert File").css_classes(["flat"]).valign(gtk::Align::Center).sensitive(false).build();
         let target = gtk::Label::builder().xalign(0.0).hexpand(true).css_classes(["caption", "dim-label"]).ellipsize(pango::EllipsizeMode::Start).build();
         let foot = gtk::Box::builder().spacing(6).css_classes(["rail-foot"]).build();
         foot.append(&target);
@@ -180,6 +182,7 @@ impl Rail {
             file_rows: RefCell::new(vec![]),
             revert,
             target,
+            foot,
             snaps,
             snap_note,
             widget,
