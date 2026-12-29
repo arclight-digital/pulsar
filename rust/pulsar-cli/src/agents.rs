@@ -761,14 +761,41 @@ pub const AGENT_BELL: &str = r#"printf "\a" > "${PULSAR_TTY:-/dev/tty}" 2>/dev/n
 pub const AGENT_TURN: &str =
     r#"[ -z "${PULSAR_SESSION_RECORD:-}" ] || : > "${PULSAR_SESSION_RECORD%.session}.turn" 2>/dev/null; "#;
 
+/// Whether the user's config.toml has a line that sets one of those keys,
+/// at any depth of the file.
+fn codex_sets(keys: &[&str]) -> bool {
+    let f = format!("{}/config.toml", codex_home());
+    let sets = |l: &str| {
+        let l = l.trim_start().trim_start_matches("tui.");
+        keys.iter().any(|k| l.strip_prefix(k).is_some_and(|r| r.trim_start().starts_with('=')))
+    };
+    common::is_file(&f) && common::read_text(&f).is_some_and(|t| t.lines().any(sets))
+}
+
+/// Has Codex say what it's doing where agent follow reads it: its status as
+/// the terminal's title, and a notice when it asks for approval. For this
+/// session only, and not when the user set any of these themselves: then a
+/// still screen and its turn-end program tell, as before.
+pub fn codex_says() -> Vec<String> {
+    if codex_sets(&["terminal_title", "notifications", "notification_method", "notification_condition"]) {
+        return Vec::new();
+    }
+    [
+        r#"tui.terminal_title=["status"]"#,
+        r#"tui.notifications=["approval-requested","plan-mode-prompt"]"#,
+        r#"tui.notification_method="osc9""#,
+        r#"tui.notification_condition="always""#,
+    ]
+    .iter()
+    .flat_map(|c| ["-c".into(), c.to_string()])
+    .collect()
+}
+
 /// Codex runs its `notify` program after every turn: given on its command
 /// line (-c, this session only), and only when the user has no notify of
 /// their own. The arguments, or none.
 pub fn codex_turn_notify() -> Vec<String> {
-    let f = format!("{}/config.toml", codex_home());
-    // a line that sets notify, at any depth of the file
-    let sets_notify = |l: &str| l.trim_start().strip_prefix("notify").is_some_and(|r| r.trim_start().starts_with('='));
-    if common::is_file(&f) && common::read_text(&f).is_some_and(|t| t.lines().any(sets_notify)) {
+    if codex_sets(&["notify"]) {
         return Vec::new();
     }
     vec!["-c".into(), format!("notify=['sh','-c','{AGENT_TURN}{AGENT_BELL}']")]
@@ -1836,6 +1863,12 @@ pub fn agent_tmux_hooks_as(cli: &str, must: bool, quiet: bool) {
         if o.contains(" agent seen ") {
             atmux_quiet(&["set-hook", "-gu", &i0]);
         }
+    }
+    // You looked away from a session: what came for it meanwhile may go in
+    // now (agent settle).
+    for h in ["client-focus-out", "client-detached", "client-session-changed"] {
+        let run_shell = format!("run-shell -b {}", tq(&format!("{} agent settle", sh_word(cli)).replace('#', "##")));
+        st(&mut atmux(&["set-hook", "-g", &format!("{h}[42]"), &run_shell]));
     }
     // Window sizes while the app has a view on a session (agent sizes), at
     // an index of their own: a plain set-hook replaces every hook of that name.

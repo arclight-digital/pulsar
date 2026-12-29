@@ -317,13 +317,24 @@ agent's turn:
   turn going, and a background hook started at each turn's end wakes it when a
   message arrives while it is idle.
 - **Antigravity CLI:** its Stop hook answers `"continue"` with the messages.
+  At its prompt, with no turn running, they are pasted in and sent with Enter.
 - **Codex CLI and opencode:** messages are pasted into the prompt and sent with
-  Enter only when the agent is at its prompt after a turn, never on a
-  permission question, never while you are looking at the session, and only
-  into a program that asked for bracketed paste.
-- **Other agents and sandboxed sessions:** messages stay staged, because
-  Pulsar cannot follow their turns (or a sandboxed session can write its own
-  turn-end files).
+  Enter.
+
+Pasting happens only when the agent is at its prompt, never while you are
+looking at the session, and only into a program that asked for bracketed
+paste. A message that arrives while you are looking goes in about two seconds
+after you look away. Where Pulsar follows what the agent says about itself
+(Antigravity CLI's status reports, Codex CLI's terminal title and approval
+notices, for sessions started since this was added), it also never pastes over
+a draft or into an open menu, and never at a question: "Trust this folder?" or
+"Would you like to run the following command?", where Enter would pick the
+first answer. A Codex CLI with its own `terminal_title` or `notifications`
+settings isn't followed; it gets messages only after a turn ends.
+
+Messages to other agents and to sandboxed sessions stay staged, because Pulsar
+cannot follow their turns (or a sandboxed session can write its own turn-end
+files).
 
 A message staged before you switched to Automatic stays yours to hand over.
 Each delivered message is marked read. With Automatic on, agents can keep each

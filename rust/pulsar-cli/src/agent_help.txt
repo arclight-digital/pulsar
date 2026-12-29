@@ -49,8 +49,11 @@ usage: pulsar agent                  the guide, installed agents, guard state
                                      and capped. Human-Driven delivery: it waits
                                      until you paste it in from the Agents app or
                                      tell the agent to read its inbox. Automatic:
-                                     it goes in at the end of the agent's turn
-                                     (a sandboxed session's still waits for you).
+                                     it goes in at the end of the agent's turn,
+                                     or at once at its empty prompt, but never at
+                                     a question, over a draft of yours or while
+                                     you look at it (a sandboxed session's still
+                                     waits for you). It says which happened.
                                      The text can come from --file <path> or --stdin
        pulsar agent inbox [<session>] [--unread] [--keep] [--take <id>... [--paste <into>]] [--mark-read]
                                      messages to and from a session (default: this

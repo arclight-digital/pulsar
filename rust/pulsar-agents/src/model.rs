@@ -756,10 +756,12 @@ pub fn status_state(s: &Value, now: i64) -> String {
     }
 }
 
-/// "3 messages to pass on"
-pub fn msgs_label(k: i64) -> String {
+/// "3 messages to pass on", or "queued" when they go in on their own
+pub fn msgs_label(s: &Value) -> String {
+    let k = s.get("staged").and_then(Value::as_i64).unwrap_or(0);
     if k != 0 {
-        format!("{k} message{} to pass on", if k != 1 { "s" } else { "" })
+        let what = if pulsar_gui::all_queued(s) { "queued" } else { "to pass on" };
+        format!("{k} message{} {what}", if k != 1 { "s" } else { "" })
     } else {
         String::new()
     }

@@ -441,8 +441,16 @@ pub fn deleted_in(archived: &Value, now: i64, days: i64) -> String {
     }
 }
 
+/// Whether every message staged for a session goes in on its own (sent
+/// under Automatic delivery): none is for you to pass on.
+pub fn all_queued(s: &Value) -> bool {
+    let n = |k| s.get(k).and_then(Value::as_i64).unwrap_or(0);
+    n("staged") > 0 && n("queued") >= n("staged")
+}
+
 /// The line under a session's title, and the messages staged for it
-/// (agent send), which reach the agent only when you put them in. short:
+/// (agent send), which reach the agent when you put them in, or on their
+/// own under Automatic delivery. short:
 /// the sidebar's, where the row has little room.
 pub fn session_status(s: &Value, now: i64, short: bool) -> String {
     let mut line = session_state(s, now);
@@ -450,7 +458,7 @@ pub fn session_status(s: &Value, now: i64, short: bool) -> String {
         if k > 0 && s.get_str("state") != Some("offline") {
             line += &format!(" · {k} message{}", if k != 1 { "s" } else { "" });
             if !short {
-                line += " for you to pass on";
+                line += if all_queued(s) { " queued" } else { " for you to pass on" };
             }
         }
     }
@@ -472,12 +480,14 @@ fn session_state(s: &Value, now: i64) -> String {
         },
         Some("waiting") => {
             let word = if s.get_str("waiting_for") == Some("Notification") { "Needs you" } else { "Your turn" };
-            match when(s.get("last_active"), now) {
+            // since its turn ended or it asked (an older CLI doesn't say)
+            match when(s.get("since").filter(|t| t.is_number()).or(s.get("last_active")), now) {
                 Some(w) if w != "just now" => format!("{word} · {w}"),
                 _ => word.into(),
             }
         }
-        Some("running") => match s.get("started").filter(|t| t.is_number()) {
+        // this turn, not the session
+        Some("running") => match ["since", "started"].iter().find_map(|k| s.get(k).filter(|t| t.is_number())) {
             Some(st) => format!("Working · {}", ago(since(now, st))),
             None => "Working".into(),
         },

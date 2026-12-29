@@ -36,7 +36,7 @@ use crate::agents::{agent_command, agent_default_name, agent_rows};
 use crate::common::{self, die, exit, or_die, out};
 use crate::jv::Value;
 use crate::run;
-use crate::sessions::{alert_now, atmux, atmux_running, session_get, sessions_dir};
+use crate::sessions::{atmux, atmux_running, prompt_now, session_get, sessions_dir, Prompt};
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::DirBuilderExt;
@@ -726,11 +726,6 @@ fn deliverable_agent(a: &str) -> bool {
     matches!(a, "claude" | "agy" | "codex" | "opencode")
 }
 
-/// A turn's end, with the agent at its own prompt
-fn at_prompt(e: &str) -> bool {
-    matches!(e, "Stop" | "Waiting")
-}
-
 /// Where a session's Stop hook looks for its mail: Claude's in your home,
 /// agy's beside the session's record. Never in a sandbox's home.
 fn mail_path(n: &str) -> Option<String> {
@@ -901,6 +896,7 @@ fn agent_deliver(to: &str) -> Result<bool, String> {
     drop(held);
     // it has something to do now: not waiting or idle between turns
     run::status_quiet(&mut atmux(&["set-option", "-u", "-t", &t, "@pulsar-alert"]));
+    run::status_quiet(&mut atmux(&["set-option", "-t", &t, "@pulsar-since", &now().to_string()]));
     if agent == "agy" {
         run::status_quiet(&mut atmux(&["set-option", "-u", "-t", &t, "@pulsar-agy-idle"]));
     }
@@ -928,20 +924,23 @@ fn deliver_now(to: &str, id: &str) -> Result<String, String> {
             return Ok(format!("delivered to {to} ({id})"));
         }
     }
-    // typed only at a turn's end, at its own prompt, with nobody looking.
-    // An agy session waiting on background tasks (fullyIdle=false) sets
-    // @pulsar-agy-idle instead of @pulsar-alert so the sidebar keeps it
-    // Working while Automatic delivery can still hand over messages.
-    let idle_agy = agent == "agy" && {
-        let t = format!("={to}:");
-        let (st, v) = run::text(atmux(&["show-options", "-v", "-t", &t, "@pulsar-agy-idle"]).stdin(Stdio::null()), None, true);
-        st == 0 && !v.is_empty()
-    };
-    if (at_prompt(&alert_now(to)) || idle_agy) && !atmux_watched(to) && agent_deliver(to)? {
+    // typed only at its own prompt, with nobody looking
+    let prompt = prompt_now(to);
+    let watched = atmux_watched(to);
+    if prompt == Prompt::Free && !watched && agent_deliver(to)? {
         return Ok(format!("delivered to {to} ({id})"));
     }
     mail_render(to)?;
-    Ok(format!("queued for {to} ({id}): it goes in at the end of its turn"))
+    // when it goes in: at a turn's end from a hook, or typed once it's at
+    // its prompt and nobody is looking (agent notify, agent settle)
+    let when = match prompt {
+        Prompt::Free if watched => "the user is looking at it, so it goes in when they look away",
+        Prompt::Yours => "the user has a draft or a menu open in it, so it goes in at the end of its next turn, or when they clear that and look away",
+        Prompt::Asking => "it is asking the user something, so it goes in once that is answered",
+        Prompt::Starting => "it isn't known to be at its prompt yet, so it goes in when it is",
+        Prompt::Free | Prompt::Working => "it goes in at the end of its turn",
+    };
+    Ok(format!("queued for {to} ({id}): {when}"))
 }
 
 // ---------------------------------------------------------------------------

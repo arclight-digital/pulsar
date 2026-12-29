@@ -42,7 +42,10 @@ const AGENT_TMUX_PANE: &str = r#"PULSAR_TTY=$(tty 2>/dev/null) && export PULSAR_
 if [ -n "${PULSAR_PANE_ARGV:-}" ] && [ -f "$PULSAR_PANE_ARGV" ]; then
     mapfile -d "" -t _a < "$PULSAR_PANE_ARGV"; rm -f "$PULSAR_PANE_ARGV"; unset PULSAR_PANE_ARGV; set -- "${_a[@]}"
 fi
+_f=${PULSAR_PANE_FOLLOW:-}; unset PULSAR_PANE_FOLLOW
+[ -z "$_f" ] || tmux pipe-pane -O "$_f" 2>/dev/null
 "$@"; s=$?
+[ -z "$_f" ] || tmux pipe-pane 2>/dev/null
 [ -z "${PULSAR_SESSION_RECORD:-}" ] || touch -c "$PULSAR_SESSION_RECORD"
 tmux set-option -w @pulsar-exited "$s" 2>/dev/null
 printf "\n[%s exited with status %s. This shell keeps the scrollback; exit ends the session.]\n" "$0" "$s"
@@ -700,7 +703,11 @@ pub fn agent_tmux(
             }
             // its turn-end program rings the pane's bell, as Claude's hooks
             // do; only when the user hasn't one of their own
-            let mut bell: Vec<OsString> = crate::agents::codex_turn_notify().into_iter().map(OsString::from).collect();
+            let mut bell: Vec<OsString> = crate::agents::codex_turn_notify()
+                .into_iter()
+                .chain(crate::agents::codex_says())
+                .map(OsString::from)
+                .collect();
             bell.extend(conv);
             conv = bell;
         }
@@ -789,6 +796,13 @@ pub fn agent_tmux(
         eprintln!("pulsar: {argv_file}: {}", e);
         exit(1);
     }
+    // what agy and Codex say they're doing, read off the pane (alerts/
+    // follow.rs). ## is a # tmux's formats leave alone.
+    let follow = if matches!(name, "agy" | "codex") {
+        format!("exec {} agent follow {tname} {name}", crate::agents::sh_word(&cli)).replace('#', "##")
+    } else {
+        String::new()
+    };
     let cols = term_size("cols", "80");
     let lines = term_size("lines", "24");
     let started = run::status(&mut atmux(&[
@@ -808,6 +822,11 @@ pub fn agent_tmux(
         &format!("PULSAR_SCRATCH={scratch}"),
         "-e",
         &format!("PULSAR_PANE_ARGV={argv_file}"),
+        "-e",
+        &format!("PULSAR_PANE_FOLLOW={follow}"),
+        // its status reports: it asks the terminal first, and tmux says no
+        "-e",
+        "AGY_CLI_OSC7501=on",
         "--",
         "bash",
         "-c",

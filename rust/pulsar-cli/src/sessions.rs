@@ -32,7 +32,7 @@ const USAGE_USAGE: &str = "usage: pulsar agent usage <session> [--json]";
 /// tmux list-sessions' row for each session: name, created, last activity,
 /// @pulsar-alert and @pulsar-exited, - for a field with no value (the row
 /// is split at runs of tabs, so an empty field would vanish).
-const LIVE_FMT: &str = "#{session_name}\t#{session_created}\t#{session_activity}\t#{?@pulsar-alert,#{@pulsar-alert},-}\t#{?#{!=:#{@pulsar-exited},},#{@pulsar-exited},-}";
+const LIVE_FMT: &str = "#{session_name}\t#{session_created}\t#{session_activity}\t#{?@pulsar-alert,#{@pulsar-alert},-}\t#{?#{!=:#{@pulsar-exited},},#{@pulsar-exited},-}\t#{?@pulsar-since,#{@pulsar-since},-}\t#{?#{&&:#{pane_pipe},#{@pulsar-status}},#{@pulsar-status},-}";
 
 /// Where a run's output goes, and whether a failed command ends it. A
 /// run inside another (`sub`: --tidy's forget of one session) keeps what
@@ -261,9 +261,74 @@ pub fn alert_now(n: &str) -> String {
     a
 }
 
+/// What the agent last said it's doing (alerts/follow.rs): starting, idle,
+/// working, blocked or done. Empty for one that isn't followed: Claude has its
+/// hooks, and a session an older Pulsar started has no pipe.
+pub fn status_now(n: &str) -> String {
+    let f = "#{?#{&&:#{pane_pipe},#{@pulsar-status}},#{@pulsar-status},}";
+    let (st, v) = run::text(atmux(&["display-message", "-p", "-t", &format!("={n}:"), f]).stdin(Stdio::null()), None, true);
+    if st == 0 && matches!(v.as_str(), "starting" | "idle" | "working" | "blocked" | "done") { v } else { String::new() }
+}
+
+/// Whether a message can be typed into a session now, and why not
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Prompt {
+    /// at its own prompt, which is empty
+    Free,
+    /// in a turn
+    Working,
+    /// it hasn't come to its prompt since it started, as far as is known
+    Starting,
+    /// it asks you something: Enter would answer it
+    Asking,
+    /// a draft of yours is in the prompt, or a menu is open
+    Yours,
+}
+
+/// The one rule for typing into a session, for a message sent (agent send)
+/// and one that waited (agent notify, agent settle).
+pub fn prompt_now(n: &str) -> Prompt {
+    let t = format!("={n}:");
+    let alert = alert_now(n);
+    let status = status_now(n);
+    // (one that says what it does is asked; its alert may be a moment old)
+    if status == "blocked" || (status.is_empty() && alert == "Notification") {
+        return Prompt::Asking;
+    }
+    // agy at its prompt while its background tasks go on (its Stop hook)
+    let between = || {
+        let (st, v) = run::text(atmux(&["show-options", "-v", "-t", &t, "@pulsar-agy-idle"]).stdin(Stdio::null()), None, true);
+        st == 0 && !v.is_empty()
+    };
+    if status.is_empty() {
+        return match alert.as_str() {
+            "Stop" | "Waiting" => Prompt::Free,
+            // its screen stands still, which a question's does too
+            "Still" => Prompt::Starting,
+            _ if between() => Prompt::Free,
+            _ => Prompt::Working,
+        };
+    }
+    match status.as_str() {
+        "starting" => return Prompt::Starting,
+        "working" if !between() => return Prompt::Working,
+        _ => {}
+    }
+    let f = "#{cursor_flag} #{cursor_x} #{@pulsar-prompt}";
+    let (_, v) = run::text(atmux(&["display-message", "-p", "-t", &t, f]).stdin(Stdio::null()), None, true);
+    let mut v = v.split(' ');
+    let (shown, x, empty) = (v.next(), v.next(), v.next().filter(|e| !e.is_empty()));
+    if shown != Some("1") || empty.is_some_and(|e| x != Some(e)) {
+        return Prompt::Yours;
+    }
+    Prompt::Free
+}
+
 /// A Claude or Codex session not marked waiting whose screen has stood
-/// still for PULSAR_QUIET_SECONDS (20) is at its prompt, so it is marked
-/// waiting, and says so.
+/// still for PULSAR_QUIET_SECONDS (20) is waiting for you, so it is marked
+/// so, and says so. "Still", not a turn's end: it may be at its prompt or
+/// at a question, so nothing is typed into it. Claude's, once its hooks
+/// have run (@pulsar-hooked), is its prompt: they say when it asks.
 fn agent_quiet(n: &str, agent: &str) -> Option<String> {
     if agent != "claude" && agent != "codex" {
         return None;
@@ -295,15 +360,19 @@ fn agent_quiet(n: &str, agent: &str) -> Option<String> {
     }
     set(&["-u", "-t", &t, "@pulsar-quiet"]);
     if agent == "claude" {
-        if set(&["-t", &t, "@pulsar-alert", "Stop"]) != 0 {
+        let (_, hooked) = run::text(atmux(&["show-options", "-qv", "-t", &t, "@pulsar-hooked"]).stdin(Stdio::null()), None, true);
+        let word = if hooked.is_empty() { "Still" } else { "Stop" };
+        set(&["-t", &t, "@pulsar-since", since]);
+        if set(&["-t", &t, "@pulsar-alert", word]) != 0 {
             return None;
         }
-        Some("Stop".into())
+        Some(word.into())
     } else {
-        if set(&["-t", &t, "@pulsar-alert-screen", &k]) != 0 || set(&["-t", &t, "@pulsar-alert", "Waiting"]) != 0 {
+        set(&["-t", &t, "@pulsar-since", since]);
+        if set(&["-t", &t, "@pulsar-alert-screen", &k]) != 0 || set(&["-t", &t, "@pulsar-alert", "Still"]) != 0 {
             return None;
         }
-        Some("Waiting".into())
+        Some("Still".into())
     }
 }
 
@@ -1615,8 +1684,8 @@ fn live_rows() -> String {
     let live = run::trimmed(kept.join("\n").as_bytes());
     let mut rows = Vec::new();
     for line in live.split('\n') {
-        let f = tab_fields(line, 5);
-        let (ln, lc, la, mut lal, le) = (&f[0], &f[1], &f[2], f[3].clone(), &f[4]);
+        let f = tab_fields(line, 7);
+        let (ln, lc, la, mut lal, le, mut ls, lst) = (&f[0], &f[1], &f[2], f[3].clone(), &f[4], f[5].clone(), &f[6]);
         if ln.is_empty() {
             continue;
         }
@@ -1626,10 +1695,15 @@ fn live_rows() -> String {
                 lal = "-".into();
             }
         }
-        if lal == "-" && le == "-" {
+        // (one that says what it does needs no guess)
+        if lal == "-" && le == "-" && (lst.is_empty() || lst == "-") {
             lal = agent_quiet(ln, &get_or(ln, "agent", "")).unwrap_or_else(|| "-".into());
+            if lal != "-" {
+                // agent_quiet said since when: read with the next list
+                ls = "-".into();
+            }
         }
-        rows.push(format!("{ln}\t{lc}\t{la}\t{lal}\t{le}"));
+        rows.push(format!("{ln}\t{lc}\t{la}\t{lal}\t{le}\t{ls}"));
     }
     run::trimmed(rows.join("\n").as_bytes())
 }
@@ -1710,7 +1784,7 @@ fn list(cx: &mut Cx) -> R<()> {
         let dir = get_or(n, "dir", "-");
         let (mut state, mut since, mut ctx) = ("ended".to_string(), "-".to_string(), "-".to_string());
         if !row.is_empty() {
-            let f = tab_fields(row.split('\n').next().unwrap_or(""), 5);
+            let f = tab_fields(row.split('\n').next().unwrap_or(""), 6);
             since = age_words(common::number(&now).wrapping_sub(common::number(&f[1])));
             state = if f[3].is_empty() || f[3] == "-" { "running".into() } else { "waiting".into() };
         }
@@ -1739,12 +1813,17 @@ fn list(cx: &mut Cx) -> R<()> {
 /// is listed with no snapshots counted, and git is not tried again.
 fn session_json(n: &str, row: &str, no_git: &mut i32) -> R<Vec<u8>> {
     let (mut created, mut activity, mut alert, mut exited) = (String::new(), String::new(), String::new(), String::new());
+    let mut since = String::new();
     if !row.is_empty() {
-        let f = tab_fields(row.split('\n').next().unwrap_or(""), 5);
+        let f = tab_fields(row.split('\n').next().unwrap_or(""), 6);
         created = f[1].clone();
         activity = f[2].clone();
         alert = f[3].clone();
         exited = f[4].clone();
+        since = f[5].clone();
+    }
+    if since == "-" {
+        since.clear();
     }
     if alert == "-" {
         alert.clear();
@@ -1825,7 +1904,7 @@ fn session_json(n: &str, row: &str, no_git: &mut i32) -> R<Vec<u8>> {
     if agent == "claude" {
         conv = get_or(n, "id", "");
     }
-    let staged = staged_count(n);
+    let (staged, queued) = staged_count(n);
     let live_flag = if row.is_empty() { "" } else { "1" };
     let archived = get_or(n, "archived", "");
     let title = get_or(n, "title", "");
@@ -1859,11 +1938,13 @@ fn session_json(n: &str, row: &str, no_git: &mut i32) -> R<Vec<u8>> {
     };
     let v = json!({
         "name": n, "agent": text(&agent), "state": state, "waiting_for": text(&alert),
-        "started": num(&created)?, "dir": text(&dir), "worktree_of": text(&repo), "conversation": text(&conv),
+        "started": num(&created)?, "since": num(&since)?, "dir": text(&dir), "worktree_of": text(&repo), "conversation": text(&conv),
         "snapshots": snaps_v, "usage": usage_v, "archived": num(&archived)?, "title": text(&title),
         "last_active": num(&last)?, "project": text(&project),
         "exited": if live_flag.is_empty() { Value::Null } else { num(&exited)? },
         "sandbox": text(&sandbox), "icon": text(&icon), "account": text(&account), "staged": staged_v,
+        // of those, the ones that go in on their own
+        "queued": queued,
         // this CLI takes the wheel keys (atmux_view): the app on another
         // machine may send them, with the mouse of its view off
         "view_wheel": "keys",
@@ -1873,17 +1954,19 @@ fn session_json(n: &str, row: &str, no_git: &mut i32) -> R<Vec<u8>> {
 
 /// Messages to a session that nobody has given it yet (agent send stages
 /// them): the log's ids to it, less the ones it read and the deleted ones.
-fn staged_count(n: &str) -> String {
+/// How many, and how many of them go in on their own: sent under Automatic
+/// delivery, with it still on, to a session that isn't sandboxed.
+fn staged_count(n: &str) -> (String, usize) {
     let dir = sessions_dir();
     let log = format!("{dir}/messages.log");
     let pat = format!("\"to\":\"{n}\"");
     if !common::is_file(&log) {
-        return "0".into();
+        return ("0".into(), 0);
     }
-    let Ok(b) = std::fs::read(&log) else { return "0".into() };
+    let Ok(b) = std::fs::read(&log) else { return ("0".into(), 0) };
     let has = |l: &[u8]| l.windows(pat.len()).any(|w| w == pat.as_bytes());
     if !has(&b) {
-        return "0".into();
+        return ("0".into(), 0);
     }
     // the log's lines that hold the pattern
     let mut lines = Vec::new();
@@ -1898,6 +1981,7 @@ fn staged_count(n: &str) -> String {
     // of those, each line that is one JSON object to this session with
     // an id: its id
     let mut ids: Vec<u8> = Vec::new();
+    let mut auto = std::collections::HashSet::new();
     for l in String::from_utf8_lossy(&lines).split('\n') {
         let Ok(v) = serde_json::from_str::<crate::jv::Value>(l) else { continue };
         let Some(o) = v.as_object() else { continue };
@@ -1905,6 +1989,9 @@ fn staged_count(n: &str) -> String {
             continue;
         }
         if let Some(id) = o.get("id").filter(|i| crate::jv::truthy(i)) {
+            if o.get("auto") == Some(&crate::jv::Value::Bool(true)) {
+                auto.insert(crate::jv::raw(id).into_bytes());
+            }
             ids.extend_from_slice(crate::jv::raw(id).as_bytes());
             ids.push(b'\n');
         }
@@ -1929,12 +2016,13 @@ fn staged_count(n: &str) -> String {
         t.split(|&c| c == b'\n').collect()
     };
     let ids_t = ids.strip_suffix(b"\n").unwrap_or(&ids);
-    let count = if ids.is_empty() {
-        0
-    } else {
-        ids_t.split(|&c| c == b'\n').filter(|l| !pats.contains(l)).count()
-    };
-    count.to_string()
+    if ids.is_empty() {
+        return ("0".into(), 0);
+    }
+    let left: Vec<&[u8]> = ids_t.split(|&c| c == b'\n').filter(|l| !pats.contains(l)).collect();
+    let on_its_own = crate::messages::delivery_mode() == "automatic" && get_or(n, "sandbox", "") != "on";
+    let queued = if on_its_own { left.iter().filter(|l| auto.contains(**l)).count() } else { 0 };
+    (left.len().to_string(), queued)
 }
 
 #[cfg(test)]

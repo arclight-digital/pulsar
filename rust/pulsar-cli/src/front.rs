@@ -312,6 +312,14 @@ fn cmd_agent(line: &Line) -> ! {
             common::need_user("agent notify");
             crate::alerts::agent_notify(rest)
         }
+        "follow" => {
+            common::need_user("agent follow");
+            crate::alerts::agent_follow(rest)
+        }
+        "settle" => {
+            common::need_user("agent settle");
+            crate::alerts::agent_settle()
+        }
         "sessions" => {
             common::need_user("agent sessions");
             crate::sessions::agent_sessions(line.json, rest)

@@ -58,6 +58,10 @@ fn a_row_says_what_a_session_is_doing_and_since_when_a_stopped_one_says_so_only_
     assert_eq!(st(format!(r#"{{"state": "waiting", "waiting_for": "Notification", "last_active": {}}}"#, now - 120)), "Needs you · 2 min ago");
     assert_eq!(st(format!(r#"{{"state": "waiting", "waiting_for": "Stop", "last_active": {}}}"#, now - 10)), "Your turn");
     assert_eq!(st(format!(r#"{{"state": "running", "started": {}}}"#, now - 840)), "Working · 14 min");
+    // since the state began, where the CLI says so: not the session's age, nor the last time its screen moved
+    assert_eq!(st(format!(r#"{{"state": "running", "started": {}, "since": {}}}"#, now - 90000, now - 240)), "Working · 4 min");
+    assert_eq!(st(format!(r#"{{"state": "waiting", "waiting_for": "Stop", "last_active": {}, "since": {}}}"#, now - 10, now - 7200)), "Your turn · 2 h ago");
+    assert_eq!(st(format!(r#"{{"state": "running", "started": {}, "since": null}}"#, now - 840)), "Working · 14 min");
     assert_eq!(st(format!(r#"{{"state": "ended", "last_active": {}}}"#, now - 90000)), "Stopped · yesterday");
     assert_eq!(st(r#"{"state": "ended"}"#.into()), "Stopped");
     let notes: Vec<&str> = [
@@ -218,6 +222,9 @@ fn what_waits_on_you_the_sidebars_line_is_short_a_folded_group_and_a_row_show_me
     let _g = env();
     assert_eq!(session_status(&v(r#"{"state": "ended", "staged": 3, "last_active": 400}"#), 1000, true), "Stopped · 10 min ago · 3 messages");
     assert_eq!(session_status(&v(r#"{"state": "ended", "staged": 1, "last_active": 400}"#), 1000, false), "Stopped · 10 min ago · 1 message for you to pass on");
+    // sent under Automatic delivery, they go in on their own; one that doesn't is yours to pass on
+    assert_eq!(session_status(&v(r#"{"state": "running", "staged": 2, "queued": 2}"#), 1000, false), "Working · 2 messages queued");
+    assert_eq!(session_status(&v(r#"{"state": "running", "staged": 2, "queued": 1}"#), 1000, false), "Working · 2 messages for you to pass on");
     assert_eq!(stopped_title(&v(&format!(r#"{{"last_active": {}}}"#, 1000 - 3 * 3600)), 1000), "Stopped 3 h ago");
     assert_eq!(
         stopped_text(&v(r#"{"agent": "claude", "staged": 2}"#)),

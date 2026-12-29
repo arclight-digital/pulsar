@@ -638,7 +638,16 @@ fn agent_run_tmux_opencode_agy_and_codex_come_back_on_their_own_conversation() {
     // notify is the user's here, so Pulsar adds none
     fs::create_dir_all(t.p("home/.codex")).unwrap();
     fs::write(t.p("home/.codex/config.toml"), "notify = [\"mine\"]\n").unwrap();
+    let says = r#"-c tui.terminal_title=["status"] -c tui.notifications=["approval-requested","plan-mode-prompt"] -c tui.notification_method="osc9" -c tui.notification_condition="always""#;
     t.run(&["agent", "run", "codex", "--tmux", "cx"]);
+    assert_eq!(t.agent_args("cx"), says);
+    t.kill("cx");
+    // nor its own title or notices over the user's
+    fs::write(t.p("home/.codex/config.toml"), "notify = [\"mine\"]\n[tui]\nterminal_title = [\"project\"]\n").unwrap();
+    t.run(&["agent", "run", "codex", "--tmux", "cx"]);
+    assert_eq!(t.agent_args("cx"), "resume --last");
+    t.kill("cx");
+    t.run(&["agent", "run", "codex", "--tmux", "cx", "--new"]);
     assert_eq!(t.agent_args("cx"), "");
     t.kill("cx");
     t.run(&["agent", "run", "codex", "--tmux", "cx"]);

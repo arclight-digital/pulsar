@@ -1865,6 +1865,10 @@ fn sandbox_run(c: &Cfg, name: &str, agent_args: Vec<OsString>) -> ! {
     }
     // The agent's files are read-only in here, so its updater could only fail.
     args.extend(["-e".into(), "DISABLE_AUTOUPDATER=1".into(), "-e".into(), "AGY_CLI_DISABLE_AUTO_UPDATE=true".into()]);
+    // agy's status reports, for a session's pane (alerts/follow.rs)
+    if !common::env_str("PULSAR_SESSION_RECORD").is_empty() {
+        args.extend(["-e".into(), "AGY_CLI_OSC7501=on".into()]);
+    }
 
     // Every pinned remote's URL, rewritten to the gate, in the env rather
     // than in the project's config, which the user's own git keeps using.

@@ -80,6 +80,11 @@ fn msg_pending(n: &[u8]) -> Vec<crate::jv::Value> {
     prog::pending(&prog::objects(&log), &lossy(n), &read, &crate::messages::trashed_in(&lossy(&trash)))
 }
 
+/// Whether anything waits to go into a session on its own.
+pub(super) fn waits(n: &[u8]) -> bool {
+    !msg_pending(n).is_empty()
+}
+
 /// The messages as the agent reads them; None for one of the wrong shape.
 fn inbox_text(pending: &[crate::jv::Value]) -> Option<B> {
     prog::inbox_text(pending).map(|t| run::trimmed_bytes(t.as_bytes()))
@@ -165,7 +170,7 @@ pub(super) fn agent_mail_taken(n: &[u8]) -> bool {
     warn(gone(&taken), &taken);
     msg_mark_delivered(n, &ids);
     agent_mail_render(n);
-    atmux_quiet(&[o("set-option"), o("-u"), o("-t"), os(&win(n)), o("@pulsar-alert")]);
+    alert(n, None);
     if session_val(n, "agent") == b"agy" {
         atmux_quiet(&[o("set-option"), o("-u"), o("-t"), os(&win(n)), o("@pulsar-agy-idle")]);
     }
@@ -246,7 +251,7 @@ pub(super) fn agent_deliver(to: &[u8]) -> bool {
     let ids: Vec<B> = prog::ids(&pending).into_iter().map(String::into_bytes).collect();
     msg_mark_delivered(to, &ids);
     // it has something to do now: not waiting or idle between turns
-    atmux_quiet(&[o("set-option"), o("-u"), o("-t"), os(&t), o("@pulsar-alert")]);
+    alert(to, None);
     if agent == b"agy" {
         atmux_quiet(&[o("set-option"), o("-u"), o("-t"), os(&t), o("@pulsar-agy-idle")]);
     }

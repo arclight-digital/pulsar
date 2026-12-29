@@ -110,7 +110,9 @@ works there.
   nothing types it in or wakes that agent; it reaches the agent when the
   user pastes it into its prompt from the Agents app, or tells it to read
   its inbox. Automatic: it goes in on its own, labeled, at the end of
-  that agent's turn (a sandboxed session's still waits for the user).
+  that agent's turn, or at once if it's idle (a sandboxed session's still
+  waits for the user). `queued` means it hasn't gone in yet, and says why
+  and when it will: don't send it again.
   Messages to you arrive the same way. With announce on, a session that
   starts in your project tells you its name this way.
 - `pulsar agent inbox` lists the messages to and from your session with their

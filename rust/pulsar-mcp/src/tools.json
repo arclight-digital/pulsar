@@ -129,7 +129,7 @@
  },
  {
   "name": "session_message",
-  "description": "Send another agent session a message (<session>@<machine> for one on another of the user's machines): it goes into that session's inbox, labeled as from your session. The user's delivery setting decides the rest. Human-Driven: nothing types it in or wakes that agent; it reaches the agent only when the user pastes it into its prompt or tells it to read its inbox. Automatic: it goes in on its own at the end of that agent's turn (a sandboxed session's still waits for the user). The result says which happened. Use it to hand over a finding or ask for something the user wants done there; keep it short. Logged, and capped at 10 per 10 minutes to each session.",
+  "description": "Send another agent session a message (<session>@<machine> for one on another of the user's machines): it goes into that session's inbox, labeled as from your session. The user's delivery setting decides the rest. Human-Driven: nothing types it in or wakes that agent; it reaches the agent only when the user pastes it into its prompt or tells it to read its inbox. Automatic: it goes in on its own, at once if that agent is idle, else at the end of its turn (a sandboxed session's still waits for the user). The result says which happened; queued says why and when it goes in, so don't send it again. Use it to hand over a finding or ask for something the user wants done there; keep it short. Logged, and capped at 10 per 10 minutes to each session.",
   "inputSchema": {
    "type": "object",
    "properties": {

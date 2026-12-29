@@ -347,11 +347,16 @@ fn turn_end_bells_codexs_notify_and_agys_stop_hook_ring_the_panes_bell_inside_a_
     t.rm(&[t.live("cx")]);
     let _ = t.pulsar(&["agent", "run", "codex", "--tmux", "cx"]);
     let a = t.agent_args("cx");
-    assert_eq!(a.get(2..4).map(|x| x.join(" ")).unwrap_or_default(), "resume --last", "{a:?}");
+    // and has it say what it's doing, where agent follow reads it
+    assert_eq!(
+        a.get(2..).map(|x| x.join(" ")).unwrap_or_default(),
+        r#"-c tui.terminal_title=["status"] -c tui.notifications=["approval-requested","plan-mode-prompt"] -c tui.notification_method="osc9" -c tui.notification_condition="always" resume --last"#,
+        "{a:?}"
+    );
     t.rm(&[t.live("cx")]);
     write(home.join(".codex/config.toml"), "model = \"x\"\n  notify = [\"mine\"]\n");
     quiet(&t, &["agent", "run", "codex", "--tmux", "cx", "--new"]);
-    assert!(t.agent_args("cx").is_empty(), "replaced the user's notify: {:?}", t.agent_args("cx"));
+    assert!(!t.agent_args("cx").iter().any(|a| a.starts_with("notify")), "replaced the user's notify: {:?}", t.agent_args("cx"));
     // agy: one marked entry beside the user's, added once, removed with the agent
     let h = home.join(".gemini/config/hooks.json");
     write(&h, "{\"mine\":{\"Stop\":[{\"type\":\"command\",\"command\":\"x\"}]}}\n");

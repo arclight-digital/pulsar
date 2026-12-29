@@ -18,7 +18,10 @@
 //! the sandbox's homes, agent.conf, the agents' names, and messages'
 //! delivery and mail (mail.rs).
 
+mod follow;
 mod mail;
+
+pub use follow::{agent_follow, agent_settle};
 
 use crate::common::{self, die};
 // a command's output with the newlines at its end off; the second says so
@@ -429,6 +432,37 @@ fn atmux_running(s: &[u8]) -> bool {
     atmux_quiet(&[o("has-session"), o("-t"), os(&join(&[b"=", s]))]) == 0
 }
 
+/// A session's "waiting" (@pulsar-alert) as it is from now on, or none:
+/// its agent works. @pulsar-since is when that changed.
+fn alert(s: &[u8], word: Option<&[u8]>) {
+    let w = win(s);
+    let was = atmux_out(&[o("show-options"), o("-v"), o("-t"), os(&w), o("@pulsar-alert")]);
+    let was = if was.0 == 0 { was.1 } else { B::new() };
+    if was != word.unwrap_or(b"") {
+        atmux_quiet(&[o("set-option"), o("-t"), os(&w), o("@pulsar-since"), o(&now().to_string())]);
+    }
+    match word {
+        Some(a) => atmux_quiet(&[o("set-option"), o("-t"), os(&w), o("@pulsar-alert"), os(a)]),
+        None => atmux_quiet(&[o("set-option"), o("-u"), o("-t"), os(&w), o("@pulsar-alert")]),
+    };
+}
+
+/// Keeps the cursor's column at an empty prompt (@pulsar-prompt): where it
+/// stands as the session comes to its prompt for the first time, or
+/// further left if a draft typed ahead was there then. Column 0 is a prompt
+/// not drawn yet: every agent's has a mark before it.
+fn prompt_column(s: &[u8], first: bool) {
+    let f = "#{cursor_flag} #{cursor_x} #{@pulsar-prompt}";
+    let (_, v) = atmux_out(&[o("display-message"), o("-p"), o("-t"), os(&win(s)), o(f)]);
+    let v = lossy(&v);
+    let mut v = v.split(' ');
+    let (shown, x, kept) = (v.next(), v.next().and_then(common::int), v.next().and_then(common::int));
+    let Some(x) = x.filter(|&x| shown == Some("1") && x > 0) else { return };
+    if first || kept.is_none_or(|k| x < k) {
+        atmux_quiet(&[o("set-option"), o("-t"), os(&win(s)), o("@pulsar-prompt"), o(&x.to_string())]);
+    }
+}
+
 /// Whether someone is looking at a session: a client on it (or on a view
 /// of it), in a focused terminal.
 fn atmux_watched(s: &[u8]) -> bool {
@@ -556,12 +590,22 @@ fn agy_start_hook(s: &[u8]) -> bool {
 // ---------------------------------------------------------------------------
 
 /// agent notify <session>: tmux's alert-bell hook runs this, on the host.
+/// With --status <word> <message>, agent follow does: what an agy or Codex
+/// session says it's doing, which then decides alone when it waits; its
+/// bells only mark a turn's files and the mail a hook took.
 pub fn agent_notify(args: &[String]) -> ! {
     let tname = args.first().map(String::as_str).unwrap_or("");
     if tname.is_empty() || !tname.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
         die(USAGE);
     }
     let t = tname.as_bytes();
+    let status = match args.get(1..).unwrap_or(&[]) {
+        [flag, word, msg] if flag == "--status" => Some((word.as_str(), msg.as_str())),
+        _ => None,
+    };
+    if status.is_some_and(|(w, _)| !matches!(w, "starting" | "idle" | "working" | "blocked" | "done")) {
+        die(USAGE);
+    }
     if !common::have("tmux") || !atmux_running(t) {
         common::exit(0);
     }
@@ -589,12 +633,10 @@ pub fn agent_notify(args: &[String]) -> ! {
     // A Stop hook (or Claude's waiter) took its mail and keeps it going: what
     // went is read, and it isn't waiting for anyone. Under Human-Driven
     // there's no mail for them to take, and none is left lying.
-    if mail::delivery_mode() == "automatic" {
-        if mail::agent_mail_taken(t) {
-            common::exit(0);
-        }
-    } else {
+    if mail::delivery_mode() != "automatic" {
         mail::mail_clear(t);
+    } else if status.is_none() && mail::agent_mail_taken(t) {
+        common::exit(0);
     }
     // looking at it already (a client on it, in a focused terminal): it still
     // waits for you, but needs no desktop notification, and nothing is typed
@@ -606,6 +648,27 @@ pub fn agent_notify(args: &[String]) -> ! {
     let mut event: B = B::new();
     let mut msg: B = B::new();
     let mut turned = false;
+    // an older Pulsar's session, or Claude: its bells say when it waits
+    let followed = status.is_some() || !crate::sessions::status_now(tname).is_empty();
+    if let Some((word, asks)) = status {
+        atmux_quiet(&[o("set-option"), o("-t"), os(&win(t)), o("@pulsar-status"), o(word)]);
+        atmux_quiet(&[o("set-option"), o("-u"), o("-t"), os(&win(t)), o("@pulsar-alert-screen")]);
+        match word {
+            "starting" => common::exit(0),
+            "working" => {
+                alert(t, None);
+                common::exit(0);
+            }
+            "blocked" => {
+                event = b"Notification".to_vec();
+                msg = asks.as_bytes().to_vec();
+            }
+            _ => {
+                event = b"Waiting".to_vec();
+                prompt_column(t, word == "idle");
+            }
+        }
+    }
     if agent == b"claude" && !id.is_empty() {
         // where this session's own hook writes: your home, or (sandboxed) the
         // sandbox's, which every sandboxed session shares and can write, so
@@ -627,10 +690,21 @@ pub fn agent_notify(args: &[String]) -> ! {
             if sst == 0 {
                 record_claude_id(t, &sid);
             }
+            if !event.is_empty() {
+                // its hooks run, so they say when it asks something: a still
+                // screen is its prompt from now on (sessions.rs, agent_quiet)
+                atmux_quiet(&[o("set-option"), o("-t"), os(&win(t)), o("@pulsar-hooked"), o("1")]);
+            }
+            if event == b"SessionStart" && matches!(json_field("source", &js).1.as_slice(), b"startup" | b"resume" | b"clear") {
+                // at its prompt, and nothing to tell you: a first message of
+                // yours comes with a UserPromptSubmit of its own
+                alert(t, Some(b"Stop"));
+                common::exit(0);
+            }
             if event == b"UserPromptSubmit" || event == b"PostToolUse" || event == b"SessionStart" {
-                // a turn started, went on after a permission answer, or Claude
-                // started, cleared or resumed a conversation
-                atmux_quiet(&[o("set-option"), o("-u"), o("-t"), os(&win(t)), o("@pulsar-alert")]);
+                // a turn started, went on after a permission answer, or went
+                // on after compacting its conversation
+                alert(t, None);
                 common::exit(0);
             }
             // still at its prompt, a while after its turn: Stop said so.
@@ -669,10 +743,14 @@ pub fn agent_notify(args: &[String]) -> ! {
     if turned {
         background(lockfd, || crate::undo::undo_snapshot_turn(t));
     }
+    if followed && status.is_none() {
+        common::exit(0);
+    }
     // Automatic delivery: what waits goes in at a turn's end, with the agent
     // at its own prompt and nobody looking (agent_deliver checks the rest).
     // Never on a Notification (a permission question) or a bare bell.
-    if !watched && mail::at_prompt(&event) && quietly(|| mail::agent_deliver(t)) {
+    let free = || !followed || crate::sessions::prompt_now(tname) == crate::sessions::Prompt::Free;
+    if !watched && mail::at_prompt(&event) && free() && quietly(|| mail::agent_deliver(t)) {
         common::exit(0);
     }
     // named as the sidebar names it: its title, if it has one
@@ -707,7 +785,7 @@ pub fn agent_notify(args: &[String]) -> ! {
         body.extend_from_slice(&join(&[b"In ", &tilde(&dir)]));
     }
     let bell: &[u8] = if event.is_empty() { b"bell" } else { &event };
-    atmux_quiet(&[o("set-option"), o("-t"), os(&win(t)), o("@pulsar-alert"), os(bell)]);
+    alert(t, Some(bell));
     if agent == b"agy" {
         atmux_quiet(&[o("set-option"), o("-u"), o("-t"), os(&win(t)), o("@pulsar-agy-idle")]);
     }
@@ -716,7 +794,7 @@ pub fn agent_notify(args: &[String]) -> ! {
     // screen stays the one the turn ended on (alert_now): taken a second on,
     // once the agent has drawn it, and without the session's lock. agy
     // outside one clears it itself (agy_turn_hook): until then it waits.
-    if event == b"Waiting" && (agent != b"agy" || !agy_start_hook(t)) {
+    if !followed && event == b"Waiting" && (agent != b"agy" || !agy_start_hook(t)) {
         background(lockfd, || {
             std::thread::sleep(std::time::Duration::from_secs(1));
             let (_, a) = atmux_out(&[o("show-options"), o("-v"), o("-t"), os(&win(t)), o("@pulsar-alert")]);
@@ -736,7 +814,8 @@ pub fn agent_notify(args: &[String]) -> ! {
     } else {
         atmux_quiet(&[o("set-option"), o("-u"), o("-t"), os(&win(t)), o("@pulsar-alert-screen")]);
     }
-    if watched {
+    // (one that just started has nothing to tell you)
+    if watched || status.is_some_and(|(w, _)| w == "idle") {
         common::exit(0);
     }
 

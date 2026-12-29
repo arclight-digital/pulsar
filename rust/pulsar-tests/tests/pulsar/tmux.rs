@@ -580,8 +580,8 @@ fn agent_run_tmux_opencode_agy_and_codex_come_back_on_their_own_conversation() {
     quiet(&t, &["agent", "run", "opencode", "--tmux", "oc", "--new"]);
     assert_ne!(t.rec_id("oc"), oid, "--new kept {oid}");
     // codex: its last conversation in the folder, on a restart only (its
-    // notify is the user's here, so Pulsar adds none: see the bells test)
-    write(home.join(".codex/config.toml"), "notify = [\"mine\"]\n");
+    // notify is the user's here, and its title, so Pulsar adds none: see the bells test)
+    write(home.join(".codex/config.toml"), "notify = [\"mine\"]\ntui.terminal_title = []\n");
     quiet(&t, &["agent", "run", "codex", "--tmux", "cx"]);
     assert_eq!(args_line(&t, "cx"), "");
     die(&t, "cx");
@@ -783,8 +783,8 @@ fn agent_run_tmux_prompt_a_new_session_starts_on_that_message_in_each_agents_own
     for a in ["codex", "opencode", "agy", "aider"] {
         stub_ok(&t, a);
     }
-    // the user's own codex notify, so Pulsar adds no bell to its arguments here
-    write(t.p("HOME").join(".codex/config.toml"), "notify = [\"mine\"]\n");
+    // the user's own codex notify and title, so Pulsar adds no bell to its arguments here
+    write(t.p("HOME").join(".codex/config.toml"), "notify = [\"mine\"]\ntui.terminal_title = []\n");
     cd_proj(&mut t);
     quiet(&t, &["agent", "run", "claude", "--tmux", "c1", "--prompt", "fix the tests"]);
     assert_eq!(agent_args(&t, "c1").last().map(String::as_str), Some("fix the tests"), "{:?}", agent_args(&t, "c1"));

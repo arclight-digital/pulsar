@@ -267,7 +267,7 @@ impl StatusBar {
         }
         self.state.set_label(&model::status_state(s, now));
         let k = s.get("staged").and_then(Value::as_i64).unwrap_or(0);
-        self.msgs_btn.set_label(&model::msgs_label(k));
+        self.msgs_btn.set_label(&model::msgs_label(s));
         self.msgs_btn.set_visible(k != 0);
         self.ctx.set_visible(metered);
         if metered {

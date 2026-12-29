@@ -573,14 +573,15 @@ fn codex_waiting_lasts_while_the_screen_is_the_one_the_turn_ended_on_a_resize_ke
     // typed into: it changes, and it is no longer waiting
     fs::write(t.p("atmux/.cx.screen"), "› prompt and a draft\n").unwrap();
     assert_eq!(field(&objects(&sessions_json(&t)), "cx", "state"), "\"running\"");
-    // a screen that stands still for PULSAR_QUIET_SECONDS is at its prompt
+    // a screen that stands still for PULSAR_QUIET_SECONDS waits for you, at its
+    // prompt or at a question: not a turn's end
     let o = t.opts("cx").replace("\"@pulsar-alert\": \"Waiting\", ", "");
     fs::write(t.p("atmux/.cx.opts"), o).unwrap();
     assert_eq!(field(&objects(&sessions_json(&t)), "cx", "state"), "\"running\"");
     assert!(t.opts("cx").contains("\"@pulsar-quiet\": \""), "{}", t.opts("cx"));
     t.set("PULSAR_QUIET_SECONDS", "0");
     let out = objects(&sessions_json(&t));
-    assert_eq!((field(&out, "cx", "state"), field(&out, "cx", "waiting_for")), ("\"waiting\"".into(), "\"Waiting\"".into()));
+    assert_eq!((field(&out, "cx", "state"), field(&out, "cx", "waiting_for")), ("\"waiting\"".into(), "\"Still\"".into()));
     assert!(!t.opts("cx").contains("@pulsar-quiet"), "{}", t.opts("cx"));
 }
 

@@ -968,7 +968,16 @@ fn a_claude_or_codex_screen_that_stands_still_is_at_its_prompt_waiting_though_no
     sleep(2.3);
     let (c, busy, x, g) = (m.state("c"), m.state("busy"), m.state("x"), m.state("g"));
     assert!(c == "waiting" && busy == "running" && x == "waiting" && g == "running", "c={c} busy={busy} x={x} g={g}");
-    assert!(m.alert_of("c") == "Stop" && m.alert_of("x") == "Waiting", "{} {}", m.alert_of("c"), m.alert_of("x"));
+    // "Still", at a prompt or at a question: no turn's end, so nothing is typed there
+    assert!(m.alert_of("c") == "Still" && m.alert_of("x") == "Still", "{} {}", m.alert_of("c"), m.alert_of("x"));
+    m.p_ok(&["agent", "messages", "delivery", "automatic"]);
+    for n in ["c", "x"] {
+        let o = m.pv(&[("PULSAR_MAIL_WAIT", "0")], &["agent", "send", n, "--from", "b", "yes please"]);
+        assert!(o.output.ends_with("it isn't known to be at its prompt yet, so it goes in when it is"), "{}", o.output);
+    }
+    sleep(0.4);
+    assert!(!m.pane_of("c").contains("yes please") && !m.pane_of("x").contains("yes please"), "typed at a still screen");
+    m.p_ok(&["agent", "messages", "delivery", "human"]);
     assert_eq!(m.alert_of("e"), "", "an exited agent marked waiting");
     // and a clean exit (status 0) is an exit
     let ex = m.jqc(".[] | select(.name == \"e\") | [.state, .exited]", &m.pulsar(&["agent", "sessions", "--json"]).output);
@@ -1065,4 +1074,165 @@ fn agent_hooks_pulsars_own_at_an_index_of_their_own_your_hooks_stay_an_older_pul
     for x in ["client-attached", "client-session-changed", "session-closed"] {
         assert!(glob_match(&format!("*{x}[41] run-shell -b *agent sizes*"), &h), "{x}: {h}");
     }
+}
+
+/// An agent that says what it's told to: a fifo's lines, through printf,
+/// are what it draws; what is typed into it goes to a file.
+struct Teller {
+    say: std::fs::File,
+    typed: std::path::PathBuf,
+}
+
+impl Teller {
+    /// Installed as `agent` and started in a session of that name, as `agent run` starts one.
+    fn start(m: &Msg, agent: &str) -> Teller {
+        // a known agent's notification goes through systemd-run: logged here
+        write_exec(m.stub.join("systemd-run"), &format!("#!/bin/sh\necho \"$*\" >> \"{}\"\n", m.notes.display()));
+        let say = m.fifo(&format!("{agent}.say"));
+        let typed = m.tmp.join(format!("{agent}.typed"));
+        write(&typed, "");
+        write_exec(
+            m.stub.join(agent),
+            &format!(
+                "#!/bin/bash\nstty -echo\nprintf '\\033[?2004h> '\ncat <&0 >> '{}' &\nexec 3<> '{}'\nwhile IFS= read -r l <&3; do printf \"$l\"; done\n",
+                typed.display(),
+                say.display()
+            ),
+        );
+        // both ends, so opening it doesn't wait for the agent
+        let say = std::fs::OpenOptions::new().read(true).write(true).open(&say).expect("the fifo");
+        let o = m.pulsar(&["agent", "run", agent, "--tmux", agent, "--no-sandbox"]);
+        assert!(o.output.contains(&format!("{agent} is running")), "{}", o.output);
+        Teller { say, typed }
+    }
+
+    /// An OSC, as printf writes it
+    fn osc(&mut self, text: &str) {
+        say(&mut self.say, &format!("\\033]{text}\\007"));
+    }
+
+    fn typed(&self) -> String {
+        read(&self.typed)
+    }
+
+    fn gets(&self, text: &str) -> bool {
+        wait_for(60, 0.1, || self.typed().contains(text))
+    }
+}
+
+/// A session's state and what it waits for, as the Agents app reads them
+fn doing(m: &Msg, s: &str) -> (String, String) {
+    let v = json(&m.pulsar(&["agent", "sessions", "--json"]).output);
+    let v = v.as_array().and_then(|a| a.iter().find(|x| x["name"] == s).cloned()).unwrap_or_default();
+    (v["state"].as_str().unwrap_or("").into(), v["waiting_for"].as_str().unwrap_or("").into())
+}
+
+fn comes_to(m: &Msg, s: &str, state: &str, waits: &str) -> bool {
+    wait_for(60, 0.1, || doing(m, s) == (state.to_string(), waits.to_string()))
+}
+
+// Automatic delivery, a session that just started: it's at its prompt once its agent says so, with no turn behind it; a question it starts with is never answered by a message
+#[test]
+fn automatic_delivery_a_session_just_started_takes_a_message_at_its_prompt_and_never_at_the_question_it_starts_with() {
+    let Some(m) = Msg::new() else { return };
+    m.p_ok(&["agent", "messages", "delivery", "automatic"]);
+    let mut g = Teller::start(&m, "agy");
+    // it asks whether the folder is trusted: Enter would say yes
+    g.osc("7501;state=blocked:kind=permission:app=antigravity:msg=VHJ1c3QgdGhpcyBmb2xkZXI/");
+    assert!(comes_to(&m, "agy", "waiting", "Notification"), "{:?}", doing(&m, "agy"));
+    assert!(wait_for(30, 0.1, || notes(&m).contains("agy: Antigravity CLI needs you Trust this folder?")), "{}", notes(&m));
+    let o = m.pulsar(&["agent", "send", "agy", "--from", "b", "first"]);
+    assert!(o.output.starts_with("queued for agy (") && o.output.ends_with("it is asking the user something, so it goes in once that is answered"), "{}", o.output);
+    sleep(0.5);
+    assert_eq!(g.typed(), "", "answered the question");
+    // you answered; it comes to its prompt, and what waited goes in
+    g.osc("7501;state=idle:app=antigravity");
+    assert!(g.gets("first"), "never delivered: {:?}", doing(&m, "agy"));
+    // it works, then it's done; the next one goes in at once
+    g.osc("7501;state=working:app=antigravity");
+    assert!(comes_to(&m, "agy", "running", ""), "{:?}", doing(&m, "agy"));
+    let o = m.pulsar(&["agent", "send", "agy", "--from", "b", "second"]);
+    assert!(o.output.ends_with("): it goes in at the end of its turn"), "{}", o.output);
+    assert!(!g.typed().contains("second"), "typed mid-turn");
+    g.osc("7501;state=done:app=antigravity");
+    assert!(g.gets("second"), "not at the turn's end: {:?}", doing(&m, "agy"));
+    g.osc("7501;state=working:app=antigravity");
+    g.osc("7501;state=done:app=antigravity");
+    assert!(comes_to(&m, "agy", "waiting", "Waiting"), "{:?}", doing(&m, "agy"));
+    let o = m.pulsar(&["agent", "send", "agy", "--from", "b", "third"]);
+    assert!(o.output.starts_with("delivered to agy ("), "{}", o.output);
+    let v = json(&m.pulsar(&["--json", "agent", "inbox", "agy", "--keep"]).output);
+    assert!(v.as_array().is_some_and(|a| a.len() == 3 && a.iter().all(|x| x["read"] == true)), "{v}");
+}
+
+// Automatic delivery: a draft of yours is not typed over, nor anything while you look; it goes in once you look away
+#[test]
+fn automatic_delivery_a_draft_of_yours_is_not_typed_over_and_what_came_while_you_looked_goes_in_once_you_look_away() {
+    let Some(m) = Msg::new() else { return };
+    m.p_ok(&["agent", "messages", "delivery", "automatic"]);
+    let mut g = Teller::start(&m, "agy");
+    g.osc("7501;state=idle:app=antigravity");
+    assert!(comes_to(&m, "agy", "waiting", "Waiting"), "{:?}", doing(&m, "agy"));
+    assert_eq!(notes(&m), "", "told of a session that only started");
+    // a draft: the cursor stands further along
+    say(&mut g.say, "half a thought");
+    sleep(0.3);
+    let o = m.pulsar(&["agent", "send", "agy", "--from", "b", "one"]);
+    assert!(o.output.contains("the user has a draft or a menu open in it"), "{}", o.output);
+    m.p_ok(&["agent", "settle"]);
+    assert_eq!(g.typed(), "", "typed over a draft");
+    // a menu: no cursor
+    say(&mut g.say, "\\r> \\033[K\\033[?25l");
+    sleep(0.3);
+    m.p_ok(&["agent", "settle"]);
+    assert_eq!(g.typed(), "", "typed into a menu");
+    // cleared, but you're looking at it
+    say(&mut g.say, "\\033[?25h");
+    sleep(0.3);
+    let o = m.pv(&[("FAKE_WATCHING", "agy")], &["agent", "send", "agy", "--from", "b", "two"]);
+    assert!(o.output.ends_with("the user is looking at it, so it goes in when they look away"), "{}", o.output);
+    m.pv(&[("FAKE_WATCHING", "agy")], &["agent", "settle"]);
+    assert_eq!(g.typed(), "", "typed under your fingers");
+    let v = json(&m.pulsar(&["agent", "sessions", "--json"]).output);
+    assert_eq!((v[0]["staged"].clone(), v[0]["queued"].clone()), (2.into(), 2.into()), "{v}");
+    // you look away (tmux's hooks run this)
+    m.p_ok(&["agent", "settle"]);
+    assert!(g.typed().contains("one") && g.typed().contains("two"), "{}", g.typed());
+    let h = m.tm(&["show-hooks", "-g"]).output;
+    for x in ["client-focus-out", "client-detached", "client-session-changed"] {
+        assert!(glob_match(&format!("*{x}[42] run-shell -b *agent settle*"), &h), "{x}: {h}");
+    }
+}
+
+// Codex says Ready before its first turn and Working while it asks for approval, whose first answer is yes: a message waits for your answer
+#[test]
+fn automatic_delivery_codexs_approval_question_is_never_answered_by_a_message() {
+    let Some(m) = Msg::new() else { return };
+    m.p_ok(&["agent", "messages", "delivery", "automatic"]);
+    let mut c = Teller::start(&m, "codex");
+    c.osc("0;Ready");
+    c.osc("0;Starting");
+    c.osc("0;Ready");
+    assert!(comes_to(&m, "codex", "waiting", "Waiting"), "{:?}", doing(&m, "codex"));
+    c.osc("0;Working");
+    assert!(comes_to(&m, "codex", "running", ""), "{:?}", doing(&m, "codex"));
+    c.osc("9;Approval requested: touch x");
+    assert!(comes_to(&m, "codex", "waiting", "Notification"), "{:?}", doing(&m, "codex"));
+    assert!(wait_for(30, 0.1, || notes(&m).contains("codex: Codex CLI needs you Approval requested: touch x")), "{}", notes(&m));
+    let o = m.pulsar(&["agent", "send", "codex", "--from", "b", "go"]);
+    assert!(o.output.contains("it is asking the user something"), "{}", o.output);
+    // its turn-end program's bell doesn't make it a prompt either
+    write(m.rec.join("codex.turn"), "");
+    m.p_ok(&["agent", "notify", "codex"]);
+    m.p_ok(&["agent", "settle"]);
+    assert_eq!(c.typed(), "", "approved it");
+    // answered: it draws again, every second
+    for i in 0..5 {
+        say(&mut c.say, &format!("\\r> {i}\\033[K"));
+        sleep(1.0);
+    }
+    assert_eq!(doing(&m, "codex").0, "running", "still asking after the answer");
+    say(&mut c.say, "\\r> \\033[K");
+    c.osc("0;Ready");
+    assert!(c.gets("go"), "not at the turn's end: {:?}", doing(&m, "codex"));
 }

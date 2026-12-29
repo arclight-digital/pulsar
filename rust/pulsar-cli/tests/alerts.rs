@@ -669,13 +669,13 @@ fn claude_session_start_and_stop_update_recorded_id_after_clear_keeping_hook_id(
     t.write("tmux/pulsar-agents/work.opts", r#"{"@pulsar-alert": "Stop"}"#);
 
     // First /clear: SessionStart reports the new session_id. No notification,
-    // waiting alert clears, follow_seen clears, hook_id preserves the started id.
+    // it is at its prompt, follow_seen clears, hook_id preserves the started id.
     let id2 = "11111111-2222-3333-4444-555555555555";
     t.note("work", &format!(r#"{{"hook_event_name":"SessionStart","source":"clear","session_id":"{id2}"}}"#));
     let r = t.notify("work");
     assert_eq!(r.status, 0, "{}", r.err);
     assert!(t.sd().is_empty());
-    assert_eq!(t.opt("work", "@pulsar-alert"), None);
+    assert_eq!(t.opt("work", "@pulsar-alert").as_deref(), Some("Stop"));
     let rec = t.read(&rec_path);
     assert!(rec.contains(&format!("id={id2}\n")), "{rec}");
     assert!(rec.contains("hook_id=id-work\n"), "{rec}");

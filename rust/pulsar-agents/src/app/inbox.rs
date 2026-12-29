@@ -394,7 +394,7 @@ impl Inbox {
     fn fill_waiting(&self, rows: &[Value]) {
         let groups = InboxModel::waiting_groups(rows);
         if groups.is_empty() {
-            self.note.set_label("Nothing waiting. A message from another session, or a job's end, waits here until you paste it into an agent's prompt or tell the agent to read its inbox.");
+            self.note.set_label("Nothing waiting. A message from another session, or a job's end, waits here until you paste it into an agent's prompt or tell the agent to read its inbox. With Automatic delivery, it goes in once the agent is at its prompt.");
             self.note.set_visible(true);
             return;
         }

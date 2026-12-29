@@ -665,6 +665,8 @@ fn what_waits_on_you_the_sidebars_line_is_short_a_folded_group_and_a_row_show_me
     let rd = |m: &model::RowMarks| format!("{}{}", if m.waiting { "waiting" } else if m.unseen { "unseen" } else { "-" }, if m.dot { "+" } else { "" });
     let (a, b, c) = (row("running", 2), row("waiting", 2), row("ended", 0));
     assert_eq!(format!("{} {} {}", rd(&a), rd(&b), c.stopped), "unseen+ waiting+ true");
+    let label = |k: i64, q: i64| model::msgs_label(&pulsar_gui::json::json!({"staged": k, "queued": q}));
+    assert_eq!([label(0, 0), label(1, 1), label(3, 0), label(3, 2)], ["", "1 message queued", "3 messages to pass on", "3 messages to pass on"]);
 }
 
 #[test]
