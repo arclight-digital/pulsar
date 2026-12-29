@@ -637,6 +637,16 @@ fn claudes_hooks_its_prompt_ends_waiting_after_a_tool_only_when_the_last_word_wa
     );
     assert!(o.output.is_empty() && event() == "PostToolUse", "after a question: {}", read(alerts.join("sid-x.json")));
     assert!(!read(alerts.join("sid-x.json")).contains("secret"), "the tool's output was saved");
+    // it asks: only that, never the command, and nothing said (its output would be the answer)
+    let asks = stop_hook(&t, Some(&home), "sid-x", "PermissionRequest");
+    let ev = "{\"hook_event_name\":\"PermissionRequest\",\"tool_input\":{\"command\":\"secret\"}}\n";
+    let o = sh_c(&t, &asks, ev, &[("HOME", hs), ("CLAUDE_PID", "999999999")], &[], false);
+    assert!(o.status == 0 && o.output.is_empty() && event() == "PermissionRequest", "{}", o.output);
+    assert!(!read(alerts.join("sid-x.json")).contains("secret"), "the command was saved");
+    // a tool that failed was allowed to run too
+    let failed = stop_hook(&t, Some(&home), "sid-x", "PostToolUseFailure");
+    sh_c(&t, &failed, "{\"hook_event_name\":\"PostToolUseFailure\"}\n", &[("HOME", hs), ("CLAUDE_PID", "999999999")], &[], false);
+    assert_eq!(event(), "PostToolUse");
 }
 
 // a bell is handled once, however many of the app's views share the session
@@ -1235,4 +1245,96 @@ fn automatic_delivery_codexs_approval_question_is_never_answered_by_a_message() 
     say(&mut c.say, "\\r> \\033[K");
     c.osc("0;Ready");
     assert!(c.gets("go"), "not at the turn's end: {:?}", doing(&m, "codex"));
+}
+
+/// Claude's screen: what it draws, with no line end after it
+fn draws(m: &Msg, s: &str, text: &str) {
+    let t = format!("={s}:");
+    m.tm_ok(&["send-keys", "-t", &t, "-l", text]);
+    m.tm_ok(&["send-keys", "-t", &t, "C-d"]);
+    sleep(0.2);
+}
+
+/// One of its hooks, with the fields it gives
+fn hooked(m: &Msg, s: &str, event: &str, more: &str) {
+    write(
+        m.home.join(format!(".local/state/pulsar/agent-alerts/sid-{s}.json")),
+        &format!("{{\"hook_event_name\":\"{event}\"{more}}}\n"),
+    );
+    m.p_ok(&["agent", "notify", s]);
+}
+
+const MENU: &str = "\r\u{1b}[K 1. Yes\r\u{1b}[?25l";
+const PROMPT: &str = "\r\u{1b}[K> \u{1b}[?25h";
+
+// Claude asks: it needs you at once, until your answer, though Claude says nothing of that; another tool's end isn't it, nor a question something else answered
+#[test]
+fn claude_needs_you_from_the_moment_it_asks_until_you_answer() {
+    let Some(m) = Msg::new() else { return };
+    write_exec(m.stub.join("systemd-run"), &format!("#!/bin/sh\necho \"$*\" >> \"{}\"\n", m.notes.display()));
+    m.session("a");
+    draws(&m, "a", PROMPT);
+    hooked(&m, "a", "UserPromptSubmit", "");
+    // allowed without you: its prompt never went
+    hooked(&m, "a", "PermissionRequest", "");
+    sleep(1.2);
+    assert_eq!(m.alert_of("a"), "", "asked, and nothing was on its screen");
+    hooked(&m, "a", "PermissionRequest", "");
+    draws(&m, "a", MENU);
+    assert!(comes_to(&m, "a", "waiting", "Notification"), "{:?}", doing(&m, "a"));
+    assert_eq!(notes(&m), "", "a notice before Claude's own");
+    // another tool ends, with the question still up
+    hooked(&m, "a", "PostToolUse", "");
+    assert_eq!(doing(&m, "a").0, "waiting", "another tool's end was the answer");
+    hooked(&m, "a", "Notification", ",\"notification_type\":\"permission_prompt\",\"message\":\"Claude needs your permission\"");
+    assert!(notes(&m).contains("a: Claude Code needs you Claude needs your permission"), "{}", notes(&m));
+    // answered: it works, since now
+    m.tm_ok(&["set-option", "-t", "=a:", "@pulsar-since", "1000"]);
+    draws(&m, "a", PROMPT);
+    let v = json(&m.pulsar(&["agent", "sessions", "--json"]).output);
+    assert!(v[0]["state"] == "running" && v[0]["since"].as_i64() > Some(1000), "{v}");
+    assert_eq!(m.alert_of("a"), "", "kept for the next look");
+    // signed in, and the like: no question
+    hooked(&m, "a", "Notification", ",\"notification_type\":\"auth_success\",\"message\":\"ok\"");
+    assert_eq!(m.alert_of("a"), "");
+}
+
+// Claude's turn can end with no Stop: you stopped it (nothing to tell you, and nothing typed in), or an error did (it says which)
+#[test]
+fn claudes_turn_that_you_stop_or_an_error_ends_is_your_turn_at_once() {
+    let Some(m) = Msg::new() else { return };
+    write_exec(m.stub.join("systemd-run"), &format!("#!/bin/sh\necho \"$*\" >> \"{}\"\n", m.notes.display()));
+    m.session("a");
+    draws(&m, "a", PROMPT);
+    hooked(&m, "a", "UserPromptSubmit", "");
+    hooked(&m, "a", "Interrupt", ",\"source\":\"user\",\"reason\":\"stop\"");
+    assert_eq!(doing(&m, "a"), ("waiting".into(), "Stop".into()));
+    assert_eq!(notes(&m), "", "told you what you did");
+    hooked(&m, "a", "UserPromptSubmit", "");
+    hooked(&m, "a", "StopFailure", ",\"error\":\"rate_limit\",\"last_assistant_message\":\"API Error: Rate limit reached\"");
+    assert_eq!(doing(&m, "a"), ("waiting".into(), "Stop".into()));
+    assert!(notes(&m).contains("a: Claude Code stopped on an error API Error: Rate limit reached"), "{}", notes(&m));
+}
+
+// Automatic delivery: nothing is typed over a draft in Claude's prompt either, at its turn's end or later
+#[test]
+fn automatic_delivery_nothing_is_typed_over_a_draft_in_claudes_prompt() {
+    let Some(m) = Msg::new() else { return };
+    m.p_ok(&["agent", "messages", "delivery", "automatic"]);
+    m.session("a");
+    draws(&m, "a", &format!("{PROMPT}\u{1b}[?2004h"));
+    hooked(&m, "a", "UserPromptSubmit", "");
+    draws(&m, "a", "half a thought");
+    let send = |text: &str| m.pv(&[("PULSAR_MAIL_WAIT", "0")], &["agent", "send", "a", "--from", "b", text]).output;
+    assert!(send("one").ends_with("it goes in at the end of its turn"));
+    hooked(&m, "a", "Stop", "");
+    hooked(&m, "a", "Notification", ",\"notification_type\":\"idle_prompt\"");
+    let o = send("two");
+    assert!(o.contains("the user has a draft or a menu open in it"), "{o}");
+    m.p_ok(&["agent", "settle"]);
+    sleep(0.3);
+    assert!(!m.pane_of("a").contains("one"), "typed over a draft: {}", m.pane_of("a"));
+    draws(&m, "a", PROMPT);
+    m.p_ok(&["agent", "settle"]);
+    assert!(wait_for(20, 0.1, || m.pane_of("a").contains("two")), "{}", m.pane_of("a"));
 }

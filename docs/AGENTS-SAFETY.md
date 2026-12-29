@@ -325,8 +325,8 @@ Pasting happens only when the agent is at its prompt, never while you are
 looking at the session, and only into a program that asked for bracketed
 paste. A message that arrives while you are looking goes in about two seconds
 after you look away. Where Pulsar follows what the agent says about itself
-(Antigravity CLI's status reports, Codex CLI's terminal title and approval
-notices, for sessions started since this was added), it also never pastes over
+(Claude Code's hooks, Antigravity CLI's status reports, Codex CLI's terminal
+title and approval notices, for sessions started since this was added), it also never pastes over
 a draft or into an open menu, and never at a question: "Trust this folder?" or
 "Would you like to run the following command?", where Enter would pick the
 first answer. A Codex CLI with its own `terminal_title` or `notifications`

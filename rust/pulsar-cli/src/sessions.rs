@@ -243,8 +243,8 @@ pub fn alert_now(n: &str) -> String {
         if st == 0 { v } else { String::new() }
     };
     let a = opt("@pulsar-alert");
-    if a.is_empty() {
-        return a;
+    if a.is_empty() || a == "Notification" && answered(n) {
+        return String::new();
     }
     let k = opt("@pulsar-alert-screen");
     if !k.is_empty() {
@@ -259,6 +259,31 @@ pub fn alert_now(n: &str) -> String {
         }
     }
     a
+}
+
+/// Whether something other than its empty prompt has the cursor: a question or
+/// a menu (Claude Code hides it there), or a draft of yours. None: not known,
+/// for a session whose prompt's column nobody has kept (@pulsar-prompt).
+pub fn dialog_up(n: &str) -> Option<bool> {
+    let f = "#{cursor_flag} #{cursor_x} #{@pulsar-prompt}";
+    let (_, v) = run::text(atmux(&["display-message", "-p", "-t", &format!("={n}:"), f]).stdin(Stdio::null()), None, true);
+    let v: Vec<i64> = v.split(' ').map_while(|x| x.parse().ok()).collect();
+    match v[..] {
+        [shown, x, empty] => Some(shown != 1 || x != empty),
+        _ => None,
+    }
+}
+
+/// Claude Code doesn't say that you answered its question, but its cursor is
+/// back at its prompt then: it works on.
+fn answered(n: &str) -> bool {
+    if get_or(n, "agent", "") != "claude" || dialog_up(n) != Some(false) {
+        return false;
+    }
+    let t = format!("={n}:");
+    run::status_quiet(atmux(&["set-option", "-t", &t, "@pulsar-since", &now_secs()]).stdin(Stdio::null()));
+    run::status_quiet(atmux(&["set-option", "-u", "-t", &t, "@pulsar-alert"]).stdin(Stdio::null()));
+    true
 }
 
 /// What the agent last said it's doing (alerts/follow.rs): starting, idle,
@@ -302,6 +327,7 @@ pub fn prompt_now(n: &str) -> Prompt {
     };
     if status.is_empty() {
         return match alert.as_str() {
+            "Stop" if get_or(n, "agent", "") == "claude" && dialog_up(n) == Some(true) => Prompt::Yours,
             "Stop" | "Waiting" => Prompt::Free,
             // its screen stands still, which a question's does too
             "Still" => Prompt::Starting,
@@ -1693,6 +1719,10 @@ fn live_rows() -> String {
             lal = alert_now(ln);
             if lal.is_empty() {
                 lal = "-".into();
+                if get_or(ln, "agent", "") == "claude" {
+                    // answered just now (alert_now)
+                    ls = now_secs();
+                }
             }
         }
         // (one that says what it does needs no guess)

@@ -373,7 +373,7 @@ fn agent_notify_claudes_hooks_ring_the_bell_on_its_own_terminal_say_why_in_a_fil
     assert!(w.contains("while [ $i -lt 3600 ]; do"), "{w}");
     assert_eq!(t.setting("work", "/hooks/Stop/1/hooks/0/timeout"), "3660");
     let a = t.setting("work", "/hooks/PostToolUse/0/hooks/0/command");
-    assert!(a.starts_with(r#"grep -Eq "\"hook_event_name\" *: *\"Notification\"" "#), "{a}");
+    assert!(a.starts_with(r#"grep -Eq "\"hook_event_name\" *: *\"(Notification|PermissionRequest)\"" "#), "{a}");
     assert!(a.contains(r#"echo "{\"hook_event_name\":\"PostToolUse\"}""#), "{a}");
     let waiter = &v["hooks"]["Stop"][1]["hooks"][0];
     assert_eq!(serde_json::json!([waiter["async"], waiter["asyncRewake"], waiter["rewakeSummary"]]), serde_json::json!([true, true, "Message via Pulsar"]));
@@ -382,7 +382,7 @@ fn agent_notify_claudes_hooks_ring_the_bell_on_its_own_terminal_say_why_in_a_fil
         v["hooks"]["SessionStart"],
         serde_json::json!([{"hooks": [{"type": "command", "command": c}]}, {"hooks": [waiter]}])
     );
-    assert_eq!(t.hooked("work"), "Notification PostToolUse SessionStart Stop UserPromptSubmit");
+    assert_eq!(t.hooked("work"), "Notification PermissionRequest PostToolUse PostToolUseFailure SessionStart Stop StopFailure UserPromptSubmit");
     // the hooks reach Claude whole, as one argument
     assert_eq!(t.agent_args("work"), format!("--session-id {id} --settings {{settings}}"));
 }
@@ -394,7 +394,7 @@ fn agent_notify_a_sandboxed_claudes_hooks_take_no_mail() {
     let r = t.run(&["agent", "run", "claude", "--tmux", "work", "--sandbox"]);
     assert_eq!(r.status, 0, "{}", r.all());
     // sandboxed: Stop, SessionStart, the prompt, the tool and Notification; no waiter, no mail
-    assert_eq!(t.hooked("work"), "Notification PostToolUse SessionStart Stop UserPromptSubmit");
+    assert_eq!(t.hooked("work"), "Notification PermissionRequest PostToolUse PostToolUseFailure SessionStart Stop StopFailure UserPromptSubmit");
     let v = t.settings("work");
     assert_eq!(v["hooks"]["Stop"].as_array().map(Vec::len), Some(1));
     assert_eq!(v["hooks"]["Stop"], v["hooks"]["Notification"]);

@@ -415,6 +415,9 @@ fn agent_tmux_refuse(args: &[OsString], flags: &[&str]) {
 
 /// agent_alert_settings <conversation id> <sandbox on|off>: Claude's hooks,
 /// as one line of JSON.
+/// PermissionRequest comes the moment it asks, Notification about six
+/// seconds on. Interrupt (Esc, a permission denied) and StopFailure (an API
+/// error) end a turn with no Stop.
 fn agent_alert_settings(id: &str, sandboxed: &str) -> String {
     // how long a Claude session's mail waiter waits between turns, in seconds
     let mut ticks = common::env_str("PULSAR_MAIL_WAIT_TICKS");
@@ -450,13 +453,15 @@ fn agent_alert_settings(id: &str, sandboxed: &str) -> String {
     let prompt = format!(
         r#"d="$HOME/{r}"; cat > /dev/null; mkdir -p "$d" && echo "{{\"hook_event_name\":\"UserPromptSubmit\"}}" > "$d/{id}.json"; printf "\a" 2>/dev/null > "/proc/${{CLAUDE_PID:-$PPID}}/fd/1"; exit 0"#
     );
+    // it asks, and only the name is kept here too: the event has the command
+    let asks = prompt.replace("UserPromptSubmit", "PermissionRequest");
     let after = format!(
-        r#"grep -Eq "\"hook_event_name\" *: *\"Notification\"" "$HOME/{r}/{id}.json" 2>/dev/null || {{ cat > /dev/null; exit 0; }}; {}"#,
+        r#"grep -Eq "\"hook_event_name\" *: *\"(Notification|PermissionRequest)\"" "$HOME/{r}/{id}.json" 2>/dev/null || {{ cat > /dev/null; exit 0; }}; {}"#,
         prompt.replace("UserPromptSubmit", "PostToolUse")
     );
     use crate::jv::json;
     let hook = |c: &str| json!({"type": "command", "command": c});
-    let v = if sandboxed == "on" {
+    let mut v = if sandboxed == "on" {
         json!({"hooks": {"Stop": [{"hooks": [hook(&c)]}],
                          "SessionStart": [{"hooks": [hook(&c)]}],
                          "UserPromptSubmit": [{"hooks": [hook(&prompt)]}],
@@ -473,7 +478,22 @@ fn agent_alert_settings(id: &str, sandboxed: &str) -> String {
                          "PostToolUse": [{"hooks": [hook(&after)]}],
                          "Notification": [{"hooks": [hook(&c)]}]}})
     };
+    v["hooks"]["PermissionRequest"] = json!([{"hooks": [hook(&asks)]}]);
+    v["hooks"]["PostToolUseFailure"] = json!([{"hooks": [hook(&after)]}]);
+    v["hooks"]["StopFailure"] = json!([{"hooks": [hook(&c)]}]);
+    // a Claude older than an event opens with a warning about its name
+    let (_, ver) = run::text(cmd("claude", &["--version"]).stdin(std::process::Stdio::null()), None, true);
+    if claude_interrupts(&ver) {
+        v["hooks"]["Interrupt"] = json!([{"hooks": [hook(&c)]}]);
+    }
     crate::jv::compact(&v)
+}
+
+/// Whether the Claude Code that says this version has the Interrupt hook
+/// (2.1.335 and later).
+fn claude_interrupts(version: &str) -> bool {
+    let v: Vec<u32> = version.split(' ').next().unwrap_or("").split('.').map_while(|n| n.parse().ok()).collect();
+    v.len() == 3 && v >= vec![2, 1, 335]
 }
 
 /// What `tput <what>` prints (cols, lines), its stderr thrown away.
@@ -1035,4 +1055,17 @@ pub fn agent_attach(args: &[OsString]) -> ! {
     let title = common::env_str("AGENT_RUN_TITLE");
     let prompt = common::env_str("AGENT_RUN_PROMPT");
     agent_tmux(&s, &agent, "", false, "", false, &[], &title, &prompt)
+}
+
+#[cfg(test)]
+mod hook_tests {
+    #[test]
+    fn a_claude_without_the_interrupt_hook_isnt_given_it() {
+        for v in ["2.1.335 (Claude Code)", "2.1.358 (Claude Code)\n", "2.2.0 (Claude Code)", "3.0.1"] {
+            assert!(super::claude_interrupts(v.trim_end()), "{v}");
+        }
+        for v in ["2.1.334 (Claude Code)", "2.0.999", "1.9.900", "", "claude", "2.1"] {
+            assert!(!super::claude_interrupts(v), "{v}");
+        }
+    }
 }

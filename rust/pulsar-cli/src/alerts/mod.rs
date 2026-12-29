@@ -648,6 +648,7 @@ pub fn agent_notify(args: &[String]) -> ! {
     let mut event: B = B::new();
     let mut msg: B = B::new();
     let mut turned = false;
+    let mut aside = false;
     // an older Pulsar's session, or Claude: its bells say when it waits
     let followed = status.is_some() || !crate::sessions::status_now(tname).is_empty();
     if let Some((word, asks)) = status {
@@ -695,6 +696,8 @@ pub fn agent_notify(args: &[String]) -> ! {
                 // screen is its prompt from now on (sessions.rs, agent_quiet)
                 atmux_quiet(&[o("set-option"), o("-t"), os(&win(t)), o("@pulsar-hooked"), o("1")]);
             }
+            // where its cursor stands when no dialog is open
+            prompt_column(t, false);
             if event == b"SessionStart" && matches!(json_field("source", &js).1.as_slice(), b"startup" | b"resume" | b"clear") {
                 // at its prompt, and nothing to tell you: a first message of
                 // yours comes with a UserPromptSubmit of its own
@@ -704,19 +707,50 @@ pub fn agent_notify(args: &[String]) -> ! {
             if event == b"UserPromptSubmit" || event == b"PostToolUse" || event == b"SessionStart" {
                 // a turn started, went on after a permission answer, or went
                 // on after compacting its conversation
-                alert(t, None);
+                // (another tool's end, while the question is still up, isn't the answer)
+                if event != b"PostToolUse" || !crate::sessions::dialog_up(tname).unwrap_or(false) {
+                    alert(t, None);
+                }
+                common::exit(0);
+            }
+            if event == b"PermissionRequest" {
+                // It asks, unless something else answers for you (auto mode, a
+                // hook of yours): so once the question is on its screen. The
+                // desktop notice waits for Claude's own Notification.
+                background(lockfd, || {
+                    std::thread::sleep(std::time::Duration::from_millis(800));
+                    if crate::sessions::dialog_up(tname).unwrap_or(true) {
+                        alert(t, Some(b"Notification"));
+                    }
+                });
+                common::exit(0);
+            }
+            if event == b"Interrupt" {
+                // you stopped it, so there's nothing to tell you, and nothing
+                // is typed in: you may be about to say why
+                alert(t, Some(b"Stop"));
+                background(lockfd, || crate::undo::undo_snapshot_turn(t));
                 common::exit(0);
             }
             // still at its prompt, a while after its turn: Stop said so.
             // Automatic delivery types in what waits, unless you're looking
             // at it (and may be typing).
-            if json_field("notification_type", &js).1 == b"idle_prompt" {
-                if !watched {
+            let kind = json_field("notification_type", &js).1;
+            if kind == b"idle_prompt" {
+                if !watched && !crate::sessions::dialog_up(tname).unwrap_or(false) {
                     quietly(|| mail::agent_deliver(t));
                 }
                 common::exit(0);
             }
-            let (st, m) = json_field("message", &js);
+            match kind.as_slice() {
+                b"" | b"permission_prompt" | b"elicitation_dialog" | b"elicitation_url_dialog" => {}
+                // something it did, with no question in it
+                b"auth_success" | b"elicitation_complete" | b"elicitation_response" | b"agent_completed" => common::exit(0),
+                // worth a notice, but it doesn't wait on this
+                _ => aside = true,
+            }
+            let text: &str = if event == b"StopFailure" { "last_assistant_message" } else { "message" };
+            let (st, m) = json_field(text, &js);
             msg = if st == 0 { m } else { B::new() };
         }
     }
@@ -737,7 +771,7 @@ pub fn agent_notify(args: &[String]) -> ! {
     // a turn's real end (Claude's Stop, or Pulsar's own turn-end mark; not
     // a sandbox's bare bell): the files as it left them, for agent diff
     // --last-turn. In the background: a big checkout takes git a moment.
-    if event == b"Stop" {
+    if event == b"Stop" || event == b"StopFailure" {
         turned = true;
     }
     if turned {
@@ -749,7 +783,11 @@ pub fn agent_notify(args: &[String]) -> ! {
     // Automatic delivery: what waits goes in at a turn's end, with the agent
     // at its own prompt and nobody looking (agent_deliver checks the rest).
     // Never on a Notification (a permission question) or a bare bell.
-    let free = || !followed || crate::sessions::prompt_now(tname) == crate::sessions::Prompt::Free;
+    // Claude's Stop says it's there, but not whether a draft of yours is too.
+    let free = || match agent.as_slice() {
+        b"claude" => crate::sessions::dialog_up(tname) != Some(true),
+        _ => !followed || crate::sessions::prompt_now(tname) == crate::sessions::Prompt::Free,
+    };
     if !watched && mail::at_prompt(&event) && free() && quietly(|| mail::agent_deliver(t)) {
         common::exit(0);
     }
@@ -773,7 +811,12 @@ pub fn agent_notify(args: &[String]) -> ! {
         b"Stop" => join(&[&label, b": ", &who, b" is done"]),
         b"Notification" => {
             body = msg.clone();
-            join(&[&label, b": ", &who, b" needs you"])
+            let says: &[u8] = if aside { b" has news" } else { b" needs you" };
+            join(&[&label, b": ", &who, says])
+        }
+        b"StopFailure" => {
+            body = msg.clone();
+            join(&[&label, b": ", &who, b" stopped on an error"])
         }
         b"Waiting" => join(&[&label, b": ", &who, b" is waiting for you"]),
         _ => join(&[&label, b": ", &who, b" wants your attention"]),
@@ -784,8 +827,14 @@ pub fn agent_notify(args: &[String]) -> ! {
         }
         body.extend_from_slice(&join(&[b"In ", &tilde(&dir)]));
     }
-    let bell: &[u8] = if event.is_empty() { b"bell" } else { &event };
-    alert(t, Some(bell));
+    let bell: &[u8] = match event.as_slice() {
+        b"" => b"bell",
+        b"StopFailure" => b"Stop",
+        e => e,
+    };
+    if !aside {
+        alert(t, Some(bell));
+    }
     if agent == b"agy" {
         atmux_quiet(&[o("set-option"), o("-u"), o("-t"), os(&win(t)), o("@pulsar-agy-idle")]);
     }
