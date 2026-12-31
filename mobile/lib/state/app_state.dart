@@ -4,6 +4,7 @@ import 'package:collection/collection.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/pulsar_models.dart';
+import '../ssh/openssh_key.dart';
 import '../ssh/pulsar_client.dart';
 import '../theme/pulsar_theme.dart';
 import 'terminal_pool.dart';
@@ -179,6 +180,8 @@ class AppState extends ChangeNotifier {
           : SSHPulsarClient(
               host,
               onHostKeySeen: (key) => _saveSeenHostKey(host, key),
+              onAddresses: (now, answered) =>
+                  noteAddresses(host.id, now, answered: answered),
             ),
     );
   }
@@ -188,8 +191,103 @@ class AppState extends ChangeNotifier {
     if (idx == -1) return;
     _realHosts = [..._realHosts]
       ..[idx] = _realHosts[idx].copyWith(seenHostKey: fingerprint);
+    final merged = mergeSameMachine(_realHosts);
+    if (merged.length < _realHosts.length) {
+      _applyMerged(merged);
+      return;
+    }
     notifyListeners();
     unawaited(_persistHosts());
+  }
+
+  /// A connected machine said where it can be reached now: its one entry
+  /// changes, and its connection stays.
+  void noteAddresses(String hostId, List<String> now, {required String answered}) {
+    final idx = _realHosts.indexWhere((h) => h.id == hostId);
+    if (idx == -1) return;
+    final before = _realHosts[idx];
+    final after = before.withAddresses(now, answered: answered);
+    if (const ListEquality<String>()
+        .equals(before.allAddresses, after.allAddresses)) {
+      return;
+    }
+    _realHosts = [..._realHosts]..[idx] = after;
+    final client = _clients[hostId];
+    if (client is SSHPulsarClient) client.addresses = after.allAddresses;
+    notifyListeners();
+    unawaited(_persistHosts());
+  }
+
+  /// The machine's host key as a fingerprint, from pairing or from the first
+  /// connection. Null until one is known.
+  static String? _keyOf(HostConfig h) {
+    final pinned = h.hostKey;
+    if (pinned == null || pinned.isEmpty) return h.seenHostKey;
+    return '${pinned.split(' ').first} ${OpenSSHKeyCodec.sha256Fingerprint(pinned)}';
+  }
+
+  /// The saved entry for the machine [host] is, whatever its address.
+  HostConfig? savedEntryFor(HostConfig host) {
+    final key = _keyOf(host);
+    if (key == null) return null;
+    return _realHosts
+        .where((h) => _keyOf(h) == key && h.username == host.username)
+        .firstOrNull;
+  }
+
+  /// One entry for each machine and user: a host key belongs to one machine,
+  /// so two entries with the same one are an old address and a new one. The
+  /// older entry's name and place stay, with the newer one's way in.
+  static List<HostConfig> mergeSameMachine(List<HostConfig> hosts) {
+    final out = <HostConfig>[];
+    for (final h in hosts) {
+      final key = _keyOf(h);
+      final i = key == null
+          ? -1
+          : out.indexWhere((o) =>
+              _keyOf(o) == key && o.username == h.username && o.port == h.port);
+      if (i == -1) {
+        out.add(h);
+        continue;
+      }
+      final old = out[i];
+      out[i] = h.copyWith(
+        id: old.id,
+        label: old.label,
+        hostKey: h.hostKey ?? old.hostKey,
+        seenHostKey: h.seenHostKey ?? old.seenHostKey,
+        otherAddresses: ({...h.allAddresses, ...old.allAddresses}
+              ..remove(h.hostname))
+            .toList(),
+      );
+    }
+    return out;
+  }
+
+  void _applyMerged(List<HostConfig> merged) {
+    final kept = {for (final h in merged) h.id: h};
+    final before = _realHosts;
+    _realHosts = merged;
+    for (final h in before) {
+      final now = kept[h.id];
+      if (now != null &&
+          const ListEquality<String>()
+              .equals(now.allAddresses, h.allAddresses)) {
+        continue;
+      }
+      terminalPool.removeHost(h.id);
+      _clients.remove(h.id)?.dispose();
+      _connectionStates.remove(h.id);
+      if (now == null && _selectedHostId == h.id) {
+        _selectedHostId = savedEntryFor(h)?.id ?? hosts.firstOrNull?.id;
+        _destination = null;
+      }
+    }
+    if (hosts.length <= 1) _allHostsMode = false;
+    _viewChanged();
+    notifyListeners();
+    unawaited(_persistHosts());
+    unawaited(refresh());
   }
 
   /// Registers a custom transport for a host (useful in tests and custom setups).
@@ -215,6 +313,11 @@ class AppState extends ChangeNotifier {
             .map(HostConfig.fromJson)
             .where((h) => !h.isDemo)
             .toList();
+        final merged = mergeSameMachine(_realHosts);
+        if (merged.length < _realHosts.length) {
+          _realHosts = merged;
+          unawaited(_persistHosts());
+        }
       } catch (_) {
         _realHosts = [];
       }

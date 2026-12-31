@@ -37,7 +37,7 @@ const USAGE: &str = "usage: pulsar machine add <name> <ssh target> | remove <nam
        pulsar machine fetch <name> <session> [--dir <folder>]
        pulsar machine exec <name> -- agent <args> | job wait|log|list|stop <args>
        pulsar machine shell <name> [--dir <folder>]
-       pulsar machine discover | announce [on|off]
+       pulsar machine discover | announce [on|off] | addresses
        pulsar machine pair [--start | --status <id> | --cancel <id> | --list | --revoke <phone>]
        pulsar machine --no-connect ...: only over a connection that is already open";
 
@@ -148,7 +148,8 @@ mod prog {
             };
             for m in items("machines")? {
                 if !jv::truthy(jv::key(&m, "ok")?) {
-                    out.push(format!("{}: unreachable ({})", jv::raw(jv::key(&m, "name")?), jv::raw(jv::key(&m, "error")?)));
+                    let what = if jv::key(&m, "why")?.as_str() == Some("failed") { "couldn't list its sessions" } else { "unreachable" };
+                    out.push(format!("{}: {what} ({})", jv::raw(jv::key(&m, "name")?), jv::raw(jv::key(&m, "error")?)));
                 }
             }
             let dash = Value::from("-");
@@ -945,6 +946,7 @@ pub fn cmd_machine(line: &Line) -> ! {
         "fetch" => m.fetch(&a),
         "announce" => m.announce(&a),
         "discover" => m.discover(),
+        "addresses" => m.addresses(&a),
         "receive" => m.receive(&a),
         "wait" => m.wait(&a),
         "shell" => m.shell(&a),
@@ -988,10 +990,15 @@ impl M {
         }
         let dir = std::path::Path::new(&self.machines).parent().filter(|d| !d.as_os_str().is_empty()).map_or(".".into(), |d| d.to_string_lossy().into_owned());
         common::or_die(std::fs::create_dir_all(&dir), &dir);
-        self.rewrite(n, Some(t));
+        let named = if self.connect { self.by_name(t) } else { None };
+        self.rewrite(n, Some(named.as_ref().unwrap_or(t)));
         if !was.is_empty() {
             self.close(&was);
         }
+        if named.is_some() {
+            self.close(t);
+        }
+        let t = named.as_ref().unwrap_or(t);
         out(&format!("added {n} ({t}): {v}\n"));
         0
     }
@@ -1167,6 +1174,10 @@ impl M {
                             why = "refused";
                         }
                     }
+                } else {
+                    // ssh got there; what ran there didn't give a list. Read
+                    // only when no list was kept
+                    why = "failed";
                 }
                 let Some(mut w) = open_w(&format!("{d}/{n}.why")) else { return };
                 if w.write_all(why.as_bytes()).is_err() {
@@ -1547,6 +1558,55 @@ impl M {
             }
             _ => die("usage: pulsar machine announce [on|off|status]"),
         }
+    }
+
+    /// Where this machine can be reached now, best first, as a pairing code
+    /// gives them. The phone app asks at each connection, and `add` of an
+    /// address asks for the name, so neither is left with an old lease.
+    fn addresses(&self, a: &[String]) -> i32 {
+        if !a.is_empty() {
+            die(USAGE);
+        }
+        let all = crate::pair::Pair::addresses();
+        if self.json {
+            out(&format!("{}\n", crate::jv::compact(&crate::jv::json!(all))));
+        } else {
+            out(&all.iter().map(|x| format!("{x}\n")).collect::<String>());
+        }
+        0
+    }
+
+    /// For a target that is an address on the local network, the same one by
+    /// the machine's .local name: a DHCP lease moves, the name follows it.
+    /// Only when that name answers with the host key already accepted for the
+    /// address (HostKeyAlias), which is what lets ssh learn the name's key.
+    /// None keeps the address: an older Pulsar there, no mDNS, another
+    /// machine with that name, or ssh settings made for the address alone.
+    fn by_name(&self, t: &str) -> Option<String> {
+        let (user, host) = match t.rsplit_once('@') {
+            Some((u, h)) => (format!("{u}@"), h),
+            None => (String::new(), t),
+        };
+        if !host.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_private()) {
+            return None;
+        }
+        let words = os(&[&self.remote, "--json", "machine", "addresses"]);
+        let (st, said) = capture(Err2::Null, |io| mssh(false, t, &words, self.connect, io));
+        let all: Vec<String> = if st == 0 { serde_json::from_str(&said).ok()? } else { return None };
+        let name = all.into_iter().find(|a| {
+            a.strip_suffix(".local").is_some_and(|h| {
+                h.starts_with(|c: char| c.is_ascii_alphanumeric()) && !any_outside(h, |c| c.is_ascii_alphanumeric() || c == '-')
+            })
+        })?;
+        let ssh = |opts: &[&str], target: &str| {
+            let mut c = Command::new(ssh_prog());
+            c.args(["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "ControlPath=none"]);
+            c.args(opts).args([target, "--", "true"]).stdin(Stdio::null());
+            run::status_quiet(common::silent(&mut c)) == 0
+        };
+        let (at, key) = (format!("HostName={name}"), format!("HostKeyAlias={host}"));
+        let named = format!("{user}{name}");
+        (ssh(&["-o", "StrictHostKeyChecking=yes", "-o", &at, "-o", &key], t) && ssh(&["-o", "StrictHostKeyChecking=accept-new"], &named)).then_some(named)
     }
 
     fn discover(&self) -> i32 {

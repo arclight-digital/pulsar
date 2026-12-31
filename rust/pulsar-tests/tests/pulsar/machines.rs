@@ -26,6 +26,8 @@ case "$op" in
     exit) rm -f "$open"; exit ;;
 esac
 printf '%s|%s |%s\n' "$t" "$opts" "$*" >> "${SSH_LOG}.opts"
+# the name in HostName answers with another key than the address did
+case "$opts" in *" HostKeyAlias="*) [ ! -e "${REMOTES}/otherkey" ] || exit 255 ;; esac
 if [ -e "$open" ] && [ -e "${REMOTES}/${t}.full" ]; then
     echo "${t}: Permission denied (publickey)." >&2; exit 255
 fi
@@ -258,6 +260,39 @@ fn machine_add_list_remove_a_name_and_an_ssh_target_checked_for_pulsar_over_ssh_
 }
 
 #[test]
+fn machine_add_a_lan_address_is_kept_as_the_machines_local_name_once_that_answers_with_the_same_key() {
+    let mut t = Ctx::setup();
+    let Some(_servers) = machine_env(&mut t) else { return };
+    let far = t.tmp.join("far");
+    write_exec(
+        &far,
+        "#!/bin/sh\ncase \"$*\" in *addresses*) echo '[\"192.168.1.143\",\"talos.local\",\"100.64.0.4\"]' ;; *) echo pulsar 1 ;; esac\n",
+    );
+    let add = |t: &Ctx, target: &str| {
+        let o = t.pulsar_envs(&[("PULSAR_REMOTE_CLI", s(&far))], &["machine", "add", "talos", target]);
+        assert_eq!(o.status, 0, "{}", o.output);
+        t.jq(".[] | .target", &t.pulsar(&["machine", "list", "--json"]).output)
+    };
+    // the name has another key, or doesn't answer: the address stays
+    let r = t.p("REMOTES");
+    write(r.join("otherkey"), "");
+    assert_eq!(add(&t, "n@192.168.1.143"), "n@192.168.1.143");
+    std::fs::remove_file(r.join("otherkey")).unwrap();
+    write(r.join("n@talos.local.err"), "Host key verification failed.\n");
+    assert_eq!(add(&t, "n@192.168.1.143"), "n@192.168.1.143");
+    std::fs::remove_file(r.join("n@talos.local.err")).unwrap();
+    truncate(opts(&t));
+    assert_eq!(add(&t, "n@192.168.1.143"), "n@talos.local");
+    let said = text(opts(&t));
+    assert!(said.contains(" StrictHostKeyChecking=yes HostName=talos.local HostKeyAlias=192.168.1.143 "), "{said}");
+    // the same machine at its next lease is the same entry
+    assert_eq!(add(&t, "n@192.168.1.145"), "n@talos.local");
+    // a name, or an address that is no LAN's, is used as given
+    assert_eq!(add(&t, "n@box"), "n@box");
+    assert_eq!(add(&t, "n@100.64.0.4"), "n@100.64.0.4");
+}
+
+#[test]
 fn machine_sessions_every_machines_sessions_each_marked_with_its_machine_one_thats_down_is_said_not_fatal() {
     let mut t = Ctx::setup();
     let Some(_servers) = machine_env(&mut t) else { return };
@@ -456,12 +491,12 @@ fn machine_sessions_an_open_connection_is_only_used_and_only_sshs_own_failure_is
     let far = t.tmp.join("far");
     write_exec(&far, "#!/bin/sh\necho \"cat: x: Permission denied (os error 13)\" >&2\nexit 1\n");
     let o = t.pulsar_envs(&[("PULSAR_REMOTE_CLI", s(&far))], &["machine", "sessions", "--json"]);
-    assert_eq!(t.jq(".machines[0].why", &o.output), "unreachable", "{}", o.output);
+    assert_eq!(t.jq(".machines[0].why", &o.output), "failed", "{}", o.output);
     let o2 = text(opts(&t));
     assert!(o2.contains(" IdentityAgent=none "), "{o2}");
     std::fs::remove_file(t.p("REMOTES").join("ta.open")).unwrap();
     let o = t.pulsar_envs(&[("PULSAR_REMOTE_CLI", s(&far))], &["machine", "sessions", "--json"]);
-    assert_eq!(t.jq(".machines[0].why", &o.output), "unreachable", "{}", o.output);
+    assert_eq!(t.jq(".machines[0].why", &o.output), "failed", "{}", o.output);
 }
 
 #[test]

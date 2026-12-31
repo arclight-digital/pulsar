@@ -265,6 +265,14 @@ pub fn offline_page(s: &Value, now: i64) -> (String, Option<String>) {
             title = format!("Not connected to {m}");
             why = "It connects when this window is in front.".into();
         }
+        Some("failed") => {
+            title = format!("{m} couldn't list its sessions");
+            // the page's description is markup, and this is that machine's text
+            why = match s.get_str_t("offline_error") {
+                Some(e) => format!("It answered with an error: {}", glib::markup_escape_text(e)),
+                None => "It answered, but not with a list of sessions. Its Pulsar may need an update.".into(),
+            };
+        }
         _ => {}
     }
     (title, Some(w.map(|w| format!("Last seen {w}. ")).unwrap_or_default() + &why))

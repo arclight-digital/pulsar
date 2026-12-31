@@ -1763,11 +1763,10 @@ fn list(cx: &mut Cx) -> R<()> {
     }
     let names = run::text(std::process::Command::new("sort").arg("-u"), Some(input.as_bytes()), false).1;
     if cx.json {
-        // a failure ends the loop, and the sessions before it are still
-        // printed. git that can't be started is not one: it is said once,
-        // every session is listed, and its status is the list's
+        // a session that can't be read is left out and named, and the others
+        // are listed. git that can't be started is said once, every session
+        // is listed, and its status is the list's
         let mut objs = Vec::new();
-        let mut loop_st = 0;
         let mut no_git = 0;
         for n in names.split('\n') {
             if n.is_empty() {
@@ -1775,20 +1774,14 @@ fn list(cx: &mut Cx) -> R<()> {
             }
             match session_json(n, &rows_of(&live, n), &mut no_git) {
                 Ok(b) => objs.extend_from_slice(&b),
-                Err(c) => {
-                    loop_st = c;
-                    break;
-                }
+                Err(_) => eprintln!("pulsar: the session {n} was left out of the list"),
             }
-        }
-        if loop_st == 0 {
-            loop_st = no_git;
         }
         // the sessions' objects as one list
         let st = match crate::jv::values(&objs) {
             Some(all) => {
                 cx.say(&format!("{}\n", crate::jv::pretty(&crate::jv::Value::Array(all))));
-                loop_st
+                no_git
             }
             None => 2,
         };
@@ -1871,7 +1864,11 @@ fn session_json(n: &str, row: &str, no_git: &mut i32) -> R<Vec<u8>> {
         top = t;
         // how many snapshots of its start the repository holds
         let r = format!("refs/pulsar/undo/{n}/");
-        if *no_git == 0 {
+        // a folder whose repository is gone (deleted or moved after the
+        // session) holds none, and the session is still listed: failing here
+        // took every session with it, and both apps read that as the whole
+        // machine not answering (talos, 2026-12-31)
+        if *no_git == 0 && pulsar_core::git::ugit_dirs(&top).is_some() {
             let (st, o) = match ugit(&top, &["for-each-ref", "--format=x", &r]) {
                 Some(mut g) => run::capture(&mut g, None, false),
                 None => (128, Vec::new()),
@@ -1879,7 +1876,8 @@ fn session_json(n: &str, row: &str, no_git: &mut i32) -> R<Vec<u8>> {
             match st {
                 0 => snaps = o.iter().filter(|&&c| c == b'\n').count().to_string(),
                 126 | 127 => *no_git = st,
-                _ => return Err(st),
+                // git said why
+                _ => {}
             }
         }
     }

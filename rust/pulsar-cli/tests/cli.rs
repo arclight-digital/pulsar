@@ -1113,7 +1113,7 @@ const MACHINE_USAGE: &str = "usage: pulsar machine add <name> <ssh target> | rem
        pulsar machine fetch <name> <session> [--dir <folder>]
        pulsar machine exec <name> -- agent <args> | job wait|log|list|stop <args>
        pulsar machine shell <name> [--dir <folder>]
-       pulsar machine discover | announce [on|off]
+       pulsar machine discover | announce [on|off] | addresses
        pulsar machine pair [--start | --status <id> | --cancel <id> | --list | --revoke <phone>]
        pulsar machine --no-connect ...: only over a connection that is already open";
 
@@ -1283,7 +1283,7 @@ fn machine_sessions_one_machines_bad_answer_drops_only_its_own_rows() {
     // an answer that isn't a list at all: that machine is down, the rest stand
     fs::write(t.p("remotes/bad/answer"), "{\"name\": \"x\"}\n").unwrap();
     let r = t.run(&["--json", "machine", "sessions"]);
-    assert!(r.out.starts_with(r#"{"machines":[{"name":"good","ok":true},{"name":"bad","ok":false,"why":"unreachable","error":""}]"#), "{}", r.out);
+    assert!(r.out.starts_with(r#"{"machines":[{"name":"good","ok":true},{"name":"bad","ok":false,"why":"failed","error":""}]"#), "{}", r.out);
 }
 
 #[test]
@@ -1480,11 +1480,11 @@ fn machine_sessions_an_open_connection_is_only_used_and_only_sshs_own_failure_is
     let far2 = t.s("stub/far2");
     t.set("PULSAR_REMOTE_CLI", &far2);
     let r = t.run(&["machine", "sessions", "--json"]);
-    assert!(r.out.contains(r#""why":"unreachable","error":"cat: x: Permission denied (os error 13)""#), "{}", r.out);
+    assert!(r.out.contains(r#""why":"failed","error":"cat: x: Permission denied (os error 13)""#), "{}", r.out);
     assert!(t.read("ssh.log.opts").contains(" IdentityAgent=none "));
     fs::remove_file(t.p("remotes/ta.open")).unwrap();
     let r = t.run(&["machine", "sessions", "--json"]);
-    assert!(r.out.contains(r#""why":"unreachable""#), "{}", r.out);
+    assert!(r.out.contains(r#""why":"failed""#), "{}", r.out);
 }
 
 #[test]

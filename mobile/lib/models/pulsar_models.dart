@@ -46,6 +46,31 @@ class HostConfig {
 
   List<String> get allAddresses => [hostname, ...otherAddresses];
 
+  /// An IPv4 address a home or office router hands out, and may hand to
+  /// another device tomorrow.
+  static bool isLanAddress(String address) {
+    final p = address.split('.').map(int.tryParse).toList();
+    if (p.length != 4 || p.any((n) => n == null || n < 0 || n > 255)) {
+      return false;
+    }
+    return p[0] == 10 ||
+        (p[0] == 172 && p[1]! >= 16 && p[1]! <= 31) ||
+        (p[0] == 192 && p[1] == 168);
+  }
+
+  /// This machine with the addresses it says it has [now], after it answered
+  /// at [answered]. LAN addresses it no longer has go, so a moved lease
+  /// replaces the old one. Names and Tailscale addresses stay, since they
+  /// still work once they are back.
+  HostConfig withAddresses(List<String> now, {required String answered}) {
+    if (now.isEmpty) return this;
+    bool keeps(String a) => a == answered || now.contains(a) || !isLanAddress(a);
+    final first = keeps(hostname) ? hostname : now.first;
+    final rest = <String>{...now, ...otherAddresses.where(keeps), answered}
+      ..remove(first);
+    return copyWith(hostname: first, otherAddresses: rest.take(8).toList());
+  }
+
   HostConfig copyWith({
     String? id,
     String? label,

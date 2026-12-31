@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'package:collection/collection.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:mobile_scanner/mobile_scanner.dart';
@@ -147,11 +146,9 @@ class _HostEditorSheetState extends State<HostEditorSheet> {
     try {
       var host = await PhonePairing.pair(code, keyId: _keyId);
       // Pairing an already-known machine updates it instead of duplicating.
-      final existingSame = widget.appState.hosts
-          .where((h) => h.hostKey == host.hostKey && h.username == host.username)
-          .firstOrNull;
+      final existingSame = widget.appState.savedEntryFor(host);
       if (existingSame != null) {
-        host = host.copyWith(id: existingSame.id);
+        host = host.copyWith(id: existingSame.id, label: existingSame.label);
       }
       PulsarHaptics.heavy();
       await widget.appState.saveHost(host);

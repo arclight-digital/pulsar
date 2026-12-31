@@ -472,6 +472,7 @@ fn session_state(s: &Value, now: i64) -> String {
             Some("refused") => format!("{machine} didn't get your SSH key"),
             Some("full") => format!("The connection to {machine} is full"),
             Some("closed") => format!("Not connected to {machine}"),
+            Some("failed") => format!("{machine} couldn't list its sessions"),
             Some("checking") => format!("Checking {machine}…"),
             _ => {
                 let w = when(s.get("seen_at"), now);
@@ -1595,7 +1596,8 @@ pub fn remember_machines(seen: Option<&Value>, remote: Option<&Value>, now: i64)
 /// real_name. A machine that didn't answer (or hasn't yet: remote is None)
 /// keeps the sessions it had when it last did (seen), as state "offline",
 /// with seen_at and offline = "checking", or why it didn't answer:
-/// "unreachable", "closed", "full" or "refused". Only machines still in
+/// "unreachable", "closed", "full", "refused" or "failed" (it answered with
+/// an error, kept as offline_error). Only machines still in
 /// `machines` (all, when None).
 pub fn merge_machine_sessions(local: &[Value], remote: Option<&Value>, seen: Option<&Value>, machines: Option<&[String]>) -> Vec<Value> {
     let mut out: Vec<Value> = local.to_vec();
@@ -1642,6 +1644,9 @@ pub fn merge_machine_sessions(local: &[Value], remote: Option<&Value>, seen: Opt
             x.set("name", Value::String(format!("{name}@{m}")));
             x.set("state", Value::from("offline"));
             x.set("offline", offline);
+            if let Some(e) = rows.iter().rev().find(|r| r.get_str("name") == Some(m)).and_then(|r| r.get_str_t("error")) {
+                x.set("offline_error", Value::from(e));
+            }
             x.set("seen_at", k.get("at").cloned().unwrap_or(Value::Null));
             out.push(x);
         }

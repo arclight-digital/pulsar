@@ -265,6 +265,9 @@ fn connecting_the_offline_page_says_which_it_is_a_machine_with_no_sessions_kept_
     assert!(b.starts_with("t didn't get your SSH key / ") && b.ends_with("won't ask again until you click Try Again."), "{b}");
     let c = page("unreachable");
     assert!(c.starts_with("t isn't answering / ") && c.ends_with("another network."), "{c}");
+    // it answered with an error: that error, as text, and not "asleep"
+    let (title, d) = model::offline_page(&v(r#"{"machine": "t", "state": "offline", "offline": "failed", "offline_error": "fatal: <x> & y"}"#), 1000);
+    assert_eq!((title.as_str(), d.unwrap().as_str()), ("t couldn't list its sessions", "It answered with an error: fatal: &lt;x&gt; &amp; y"));
     // a remote session's terminal ended: the listing it asks for is this
     // poll's first, which asks the other machines too (tick 1 of 3)
     w.poll.ticks = 2;

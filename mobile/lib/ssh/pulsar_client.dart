@@ -94,6 +94,13 @@ class SSHPulsarClient implements PulsarTransport {
   final void Function(String fingerprint)? onHostKeySeen;
   String? _seenHostKey;
 
+  /// Told where the machine says it can be reached now, and the address it
+  /// just answered at, after each connection.
+  final void Function(List<String> now, String answered)? onAddresses;
+
+  /// Where to look for it. Kept current while connected, for the next time.
+  List<String> addresses;
+
   /// How often to ask the machine for a sign of life, and how long to wait for
   /// it. Without this a connection whose network went away looks connected
   /// until TCP gives up, many minutes later: dartssh2's own keepalive waits
@@ -110,10 +117,12 @@ class SSHPulsarClient implements PulsarTransport {
   SSHPulsarClient(
     this.host, {
     this.onHostKeySeen,
+    this.onAddresses,
     this.livenessInterval = const Duration(seconds: 10),
     this.livenessTimeout = const Duration(seconds: 20),
     Future<SSHRunResult> Function(String command)? runCommand,
   })  : _runOverride = runCommand,
+        addresses = host.allAddresses,
         _seenHostKey = host.seenHostKey;
 
   Future<SSHClient> _ensureConnected() async {
@@ -125,20 +134,41 @@ class SSHPulsarClient implements PulsarTransport {
       return _connecting!;
     }
     final future = _connectFresh();
-    _connecting = future;
+    _connecting = future.then((c) => c.$1);
+    _connecting!.ignore();
     try {
-      final connected = await future;
+      final (connected, address) = await future;
       if (_disposed) {
         connected.close();
         throw const PulsarCommandException('The connection was closed.');
       }
       _client = connected;
       _watchLiveness(connected);
+      unawaited(_askAddresses(connected, address));
       return connected;
     } finally {
       _connecting = null;
     }
   }
+
+  /// An older Pulsar has no such command, and then the saved ones stay.
+  Future<void> _askAddresses(SSHClient client, String answered) async {
+    try {
+      final result = await client
+          .runWithResult('/usr/bin/pulsar --json machine addresses')
+          .timeout(_commandTimeout);
+      if (result.exitCode != 0 || _disposed) return;
+      final now = parseAddresses(utf8.decode(result.stdout));
+      if (now.isNotEmpty) onAddresses?.call(now, answered);
+    } catch (_) {
+      // The connection itself reports its own failures.
+    }
+  }
+
+  static List<String> parseAddresses(String json) => (jsonDecode(json) as List)
+      .whereType<String>()
+      .where((a) => RegExp(r'^[A-Za-z0-9][A-Za-z0-9.:-]*$').hasMatch(a))
+      .toList();
 
   void _watchLiveness(SSHClient client) {
     _livenessTimer?.cancel();
@@ -163,31 +193,68 @@ class SSHPulsarClient implements PulsarTransport {
 
   /// Connects to the first of [addresses] that answers as this machine. An
   /// address with a different host key is some other device's (a LAN address
-  /// on another network), so the next one still gets its turn.
+  /// on another network), so the next one still gets its turn. The next one
+  /// starts when one fails or after [headStart]: an address nobody has
+  /// anymore says nothing until it times out. A second connection that gets
+  /// in after the first goes to [discard].
   static Future<T> firstReachable<T>(
     List<String> addresses,
-    Future<T> Function(String address) connect,
-  ) async {
+    Future<T> Function(String address) connect, {
+    Duration headStart = const Duration(milliseconds: 500),
+    void Function(T extra)? discard,
+  }) {
+    final done = Completer<T>();
     Object? wrongKey;
     Object? lastError;
-    for (final address in addresses) {
+    Timer? timer;
+    var next = 0;
+    var pending = 0;
+
+    late void Function() startNext;
+    Future<void> attempt(String address) async {
+      pending += 1;
       try {
-        return await connect(address);
+        final got = await connect(address);
+        if (done.isCompleted) {
+          discard?.call(got);
+        } else {
+          timer?.cancel();
+          done.complete(got);
+        }
+        return;
       } on PairingException catch (e) {
         wrongKey ??= e;
       } catch (e) {
         lastError = e;
+      } finally {
+        pending -= 1;
       }
+      startNext();
     }
-    throw wrongKey ??
-        lastError ??
-        const PairingException(PairingErrorKind.unreachable);
+
+    startNext = () {
+      timer?.cancel();
+      if (done.isCompleted) return;
+      if (next < addresses.length) {
+        unawaited(attempt(addresses[next++]));
+        if (next < addresses.length) timer = Timer(headStart, startNext);
+      } else if (pending == 0) {
+        done.completeError(
+          wrongKey ??
+              lastError ??
+              const PairingException(PairingErrorKind.unreachable),
+        );
+      }
+    };
+    startNext();
+    return done.future;
   }
 
-  Future<SSHClient> _connectFresh() async {
+  Future<(SSHClient, String)> _connectFresh() async {
     final identities = await KeychainStore.sshIdentities(host.keyId);
-    final addresses = host.allAddresses;
-    return firstReachable(addresses, (address) async {
+    final addresses = this.addresses;
+    return firstReachable(addresses, discard: (extra) => extra.$1.close(),
+        (address) async {
       var hostKeyMismatch = false;
       String? presented;
       SSHClient? candidate;
@@ -232,7 +299,7 @@ class SSHPulsarClient implements PulsarTransport {
         _seenHostKey = presented;
         if (!_disposed) onHostKeySeen?.call(presented!);
       }
-      return candidate;
+      return (candidate, address);
     });
   }
 

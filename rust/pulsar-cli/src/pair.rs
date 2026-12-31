@@ -40,7 +40,7 @@ pub const USAGE: &str = "usage: pulsar machine pair                show a code f
        pulsar machine pair --list [--json]    the phones that can log in here
        pulsar machine pair --revoke <phone>   take one's key out (its name, or its key's fingerprint)";
 
-struct Pair {
+pub struct Pair {
     dir: String,
     keys: String,
     default_keys: bool,
@@ -298,7 +298,7 @@ impl Pair {
     }
 
     /// Where the phone can reach this machine, best first.
-    fn addresses() -> Vec<String> {
+    pub fn addresses() -> Vec<String> {
         let mut out = Vec::new();
         let (_, ip) = quiet("ip", &["-4", "-o", "addr", "show", "scope", "global"]);
         for l in ip.lines() {

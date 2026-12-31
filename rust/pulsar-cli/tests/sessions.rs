@@ -466,6 +466,23 @@ fn agent_sessions_json_a_session_in_a_repository_is_listed_where_there_is_no_git
 }
 
 #[test]
+fn agent_sessions_json_one_session_whose_repository_is_gone_or_record_is_damaged_never_hides_the_others() {
+    let t = T::new();
+    let p = t.proj();
+    // the folder is still there, without its .git
+    t.record("a-gone", &format!("agent=claude\ndir={p}\ntop={p}\nid=x\nsandbox=off\n"));
+    t.record("b-bad", "agent=codex\ndir=/x\nsandbox=off\narchived=soon\n");
+    t.record("c-fine", "agent=codex\ndir=/nonexistent/plain\nsandbox=off\n");
+    let r = t.run(&["agent", "sessions", "--json"]);
+    assert_eq!((r.status, r.err.as_str()), (0, "pulsar: \"soon\": not a number\npulsar: the session b-bad was left out of the list\n"));
+    let out = objects(&r.out);
+    assert_eq!(out.lines().count(), 2, "{out}");
+    assert_eq!(field(&out, "a-gone", "snapshots"), "0");
+    assert_eq!(field(&out, "a-gone", "project"), format!("\"{p}\""));
+    assert_eq!(field(&out, "c-fine", "state"), "\"ended\"");
+}
+
+#[test]
 fn agent_sessions_json_messages_staged_for_a_session_less_the_read_and_the_deleted() {
     let t = T::new();
     t.record("work", "agent=codex\ndir=/x\n");

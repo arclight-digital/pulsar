@@ -407,6 +407,112 @@ void main() {
     });
   });
 
+  group('A machine whose address changes', () {
+    const line =
+        'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f';
+    final seen = 'ssh-ed25519 ${OpenSSHKeyCodec.sha256Fingerprint(line)}';
+    HostConfig at(String id, String address, {String? pinned, String? first}) =>
+        HostConfig(
+          id: id,
+          label: id,
+          hostname: address,
+          username: 'u',
+          hostKey: pinned,
+          seenHostKey: first,
+        );
+
+    test('the next address starts without waiting for a dead one', () async {
+      final extras = <String>[];
+      final dead = Completer<String>();
+      final got = await SSHPulsarClient.firstReachable<String>(
+        ['192.168.1.143', 'talos.local'],
+        (a) async => a == 'talos.local' ? a : dead.future,
+        headStart: const Duration(milliseconds: 5),
+        discard: extras.add,
+      ).timeout(const Duration(seconds: 2));
+      expect(got, 'talos.local');
+      dead.complete('late');
+      await Future<void>.delayed(Duration.zero);
+      expect(extras, ['late'], reason: 'a second connection must be closed');
+    });
+
+    test('an address that answers at once is the only one tried', () async {
+      final tried = <String>[];
+      await SSHPulsarClient.firstReachable<void>(['a', 'b'], (a) async {
+        tried.add(a);
+      }, headStart: const Duration(milliseconds: 5));
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(tried, ['a']);
+    });
+
+    test('the new lease replaces the old one, names stay', () {
+      var h = at('talos', '192.168.1.143').copyWith(
+        otherAddresses: ['talos.local', '100.64.0.4'],
+      );
+      for (var i = 0; i < 50; i++) {
+        h = h.withAddresses(['192.168.1.$i', 'talos.local'], answered: 'talos.local');
+      }
+      expect(h.allAddresses, ['192.168.1.49', 'talos.local', '100.64.0.4']);
+    });
+
+    test('a typed name or public address is never replaced', () {
+      for (final typed in ['box.example.org', '203.0.113.7', '172.32.0.1']) {
+        final h = at('x', typed).withAddresses(['10.0.0.2'], answered: '10.0.0.2');
+        expect(h.allAddresses, [typed, '10.0.0.2']);
+      }
+      expect(at('x', '10.0.0.9').withAddresses([], answered: 'y').hostname, '10.0.0.9');
+    });
+
+    test('addresses from the machine that are not addresses are dropped', () {
+      expect(
+        SSHPulsarClient.parseAddresses('["10.0.0.2", "a b", 3, "-x", "t.local"]'),
+        ['10.0.0.2', 't.local'],
+      );
+    });
+
+    test('entries saved twice become one when the app starts', () async {
+      SharedPreferences.setMockInitialValues({
+        'pulsar.mobile.hosts.v1': jsonEncode([
+          at('typed', '192.168.1.143', first: seen).toJson(),
+          at('paired', '192.168.1.145', pinned: line).toJson(),
+          at('other', '192.168.1.9').toJson(),
+          at('unknown', '192.168.1.8').toJson(),
+        ]),
+      });
+      final state = AppState();
+      addTearDown(state.dispose);
+      unawaited(state.init());
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      state.stopPolling();
+      expect(state.hosts.map((h) => h.id), ['typed', 'other', 'unknown']);
+      expect(state.hosts.first.hostKey, line);
+      expect(state.hosts.first.allAddresses, ['192.168.1.145', '192.168.1.143']);
+      expect(
+        state.savedEntryFor(at('again', '10.1.1.1', pinned: line))?.id,
+        'typed',
+      );
+      final prefs = await SharedPreferences.getInstance();
+      expect(jsonDecode(prefs.getString('pulsar.mobile.hosts.v1')!), hasLength(3));
+    });
+
+    test('another user on the same machine keeps its own entry', () {
+      final a = at('a', '10.0.0.2', pinned: line);
+      final merged = AppState.mergeSameMachine([a, a.copyWith(id: 'b', username: 'v')]);
+      expect(merged, hasLength(2));
+    });
+
+    test('a new address changes the entry and keeps its connection', () async {
+      SharedPreferences.setMockInitialValues({});
+      final state = AppState();
+      addTearDown(state.dispose);
+      final machine = _FakeMachine();
+      state.registerTransport(at('talos', '192.168.1.143'), machine);
+      state.noteAddresses('talos', ['192.168.1.145'], answered: '192.168.1.145');
+      expect(state.hosts.single.allAddresses, ['192.168.1.145']);
+      expect(state.transportFor(state.hosts.single), same(machine));
+    });
+  });
+
   group('Host keys', () {
     test('an address with another key does not stop the next one', () async {
       final tried = <String>[];
