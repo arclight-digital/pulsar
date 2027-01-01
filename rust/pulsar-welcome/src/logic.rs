@@ -11,6 +11,52 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+/// Welcome tour pages in order, addressed by `--page <slug>`.
+pub const PAGES: [&str; 6] = ["welcome", "themes", "updates", "games", "agents", "done"];
+
+/// Index of a named welcome page (case-insensitive).
+pub fn page_index(name: &str) -> Option<usize> {
+    let lower = name.trim().to_ascii_lowercase();
+    PAGES.iter().position(|p| *p == lower)
+}
+
+/// Parse `--page <name>` or `--page=<name>` from argv (skipping argv[0]).
+pub fn parse_start_page(args: &[OsString]) -> Option<usize> {
+    let mut iter = args.iter().skip(1);
+    while let Some(arg) = iter.next() {
+        let s = arg.to_string_lossy();
+        if s == "--page" {
+            if let Some(next) = iter.next() {
+                return page_index(&next.to_string_lossy());
+            }
+        } else if let Some(rest) = s.strip_prefix("--page=") {
+            return page_index(rest);
+        }
+    }
+    None
+}
+
+/// Lede on the themes page, using the live count of visible themes.
+pub fn themes_lede(count: usize) -> String {
+    if count > 0 {
+        format!(
+            "{count} themes recolor the apps, terminal, editor, top bar, and wallpaper, and this window with them. Apps already open, except the terminal, change when you reopen them."
+        )
+    } else {
+        "One click recolors the apps, terminal, editor, top bar, and wallpaper, and this window with them. Apps already open, except the terminal, change when you reopen them."
+            .into()
+    }
+}
+
+/// Whether a theme card matches the welcome page's search filter.
+pub fn matches_theme(query: &str, name: &str, slug: &str, author: &str) -> bool {
+    let q = query.trim().to_ascii_lowercase();
+    if q.is_empty() {
+        return true;
+    }
+    [name, slug, author].iter().any(|s| s.to_ascii_lowercase().contains(&q))
+}
+
 /// $XDG_STATE_HOME/pulsar-welcome/shown.json: the first-login run was shown
 pub fn stamp() -> Result<PathBuf, pulsar_theme::Error> {
     Ok(pulsar_theme::xdg("XDG_STATE_HOME", ".local/state")?.join("pulsar-welcome").join("shown.json"))
@@ -166,7 +212,7 @@ pub fn agent_rows(text: &str) -> Vec<AgentRow> {
 pub fn added_status(a: &AgentRow) -> Result<String, pulsar_theme::Error> {
     let esc = |s: &str| glib::markup_escape_text(s).to_string();
     let mut text = format!(
-        "{} is ready. Sign in once, then run <tt>{}</tt> from any terminal.",
+        "{} is ready. Sign in once, then run <tt>{}</tt> from any terminal or the Agents app.",
         esc(&a.title),
         esc(&a.command)
     );
@@ -380,11 +426,23 @@ pub fn agent_subtitle(vendor: &str, is_default: bool) -> String {
     }
 }
 
+/// Initial status shown while `pulsar agent add` runs.
+pub fn installing_status(title: &str, has_installed_agent: bool) -> String {
+    if has_installed_agent {
+        format!("Installing {title}…")
+    } else {
+        format!("Installing {title}. The first install also creates the agents toolbox.")
+    }
+}
+
 /// Turn a progress line from `pulsar agent add` into a clean status sentence.
 pub fn agent_install_line(line: &str, title: &str) -> Option<String> {
     let t = line.trim();
     if t.is_empty() {
         return None;
+    }
+    if t.starts_with("using toolbox ") {
+        return Some("Using the existing agents toolbox…".into());
     }
     if t.starts_with("creating toolbox ") {
         return Some("Creating the agents toolbox (downloading the Fedora container image)…".into());
@@ -397,6 +455,12 @@ pub fn agent_install_line(line: &str, title: &str) -> Option<String> {
     }
     if t.starts_with("installing ") {
         return Some(format!("Downloading and installing {title}…"));
+    }
+    if t.starts_with("wrote ") {
+        return Some(format!("Adding the {title} command to your PATH…"));
+    }
+    if t.starts_with("linked skills into ") {
+        return Some(format!("Linking Pulsar skills for {title}…"));
     }
     if t.starts_with("registered the pulsar MCP server") {
         return Some(format!("Configuring Pulsar MCP tools for {title}…"));

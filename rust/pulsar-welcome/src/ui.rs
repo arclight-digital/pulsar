@@ -285,7 +285,11 @@ fn open_terminal(cmd: &str) {
 // ------------------------------------------------------------ what's new ----
 
 /// What changed in this release, from its notes: one scrolling page.
-fn whats_new(app: &adw::Application, n: &Notes) -> adw::ApplicationWindow {
+fn whats_new(
+    app: &adw::Application,
+    n: &Notes,
+    welcome_ref: Rc<RefCell<Option<Weak<Welcome>>>>,
+) -> adw::ApplicationWindow {
     let win = adw::ApplicationWindow::builder()
         .application(app)
         .title(format!("What's New in Pulsar {}", n.release))
@@ -310,10 +314,18 @@ fn whats_new(app: &adw::Application, n: &Notes) -> adw::ApplicationWindow {
     }
     tv.set_content(Some(&page(&[head.upcast_ref(), &spacer(8), body.upcast_ref()], 720, 8)));
     let bottom = gtk::CenterBox::builder().css_classes(["wl-bottom"]).build();
-    let tour = gtk::Button::builder().label("Take the Tour").css_classes(["flat", "wl-pill"]).build();
+    let tour = gtk::Button::builder().label("Take the tour").css_classes(["flat", "wl-pill"]).build();
     let (a, w) = (app.clone(), win.downgrade());
     tour.connect_clicked(move |_| {
-        Welcome::new(&a, false).present();
+        let target = match welcome_ref.borrow().as_ref().and_then(|r| r.upgrade()) {
+            Some(existing) => existing,
+            None => {
+                let created = Welcome::create(&a, false, None);
+                *welcome_ref.borrow_mut() = Some(Rc::downgrade(&created));
+                created
+            }
+        };
+        target.win.present();
         if let Some(w) = w.upgrade() {
             w.close();
         }
@@ -356,8 +368,10 @@ struct Card {
 struct Welcome {
     win: adw::ApplicationWindow,
     first_login: bool,
+    pending_page: Cell<Option<usize>>,
     busy: Cell<bool>,
     installing_agent: Cell<bool>,
+    has_installed_agent: Cell<bool>,
     // the re-read gtk.css, once a theme has been picked here
     live: RefCell<Option<gtk::CssProvider>>,
     skip: gtk::Button,
@@ -370,6 +384,7 @@ struct Welcome {
     rise: gtk::Box,
     dark: gtk::Switch,
     iface: Option<gio::Settings>,
+    theme_search: gtk::SearchEntry,
     flow: gtk::FlowBox,
     cards: RefCell<Vec<Card>>,
     picked: RefCell<Option<Rc<ThemeCard>>>,
@@ -378,6 +393,7 @@ struct Welcome {
     apps_body: gtk::Label,
     agent_list: gtk::ListBox,
     agent_status: gtk::Label,
+    open_agents_btn: gtk::Button,
     just_added: RefCell<Option<String>>,
 }
 
@@ -398,8 +414,8 @@ fn scheme() -> &'static str {
 }
 
 impl Welcome {
-    fn new(app: &adw::Application, first_login: bool) -> adw::ApplicationWindow {
-        let w = Rc::new_cyclic(|me: &Weak<Welcome>| Welcome::build(app, first_login, me.clone()));
+    fn create(app: &adw::Application, first_login: bool, start_page: Option<usize>) -> Rc<Welcome> {
+        let w = Rc::new_cyclic(|me: &Weak<Welcome>| Welcome::build(app, first_login, start_page, me.clone()));
         // the state lives as long as the window: its destroy drops it
         let keep = RefCell::new(Some(w.clone()));
         w.win.connect_destroy(move |_| {
@@ -408,10 +424,10 @@ impl Welcome {
         w.fill_agents();
         w.refresh_apps();
         w.sync();
-        w.win.clone()
+        w
     }
 
-    fn build(app: &adw::Application, first_login: bool, me: Weak<Welcome>) -> Welcome {
+    fn build(app: &adw::Application, first_login: bool, start_page: Option<usize>, me: Weak<Welcome>) -> Welcome {
         let win = adw::ApplicationWindow::builder()
             .application(app)
             .title("Welcome to Pulsar")
@@ -444,13 +460,6 @@ impl Welcome {
         let (hello, mark, rise) = Self::hello();
         // ---- themes
         let bound = logic::shortcut_bound();
-        let head = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).build();
-        head.append(&label("Pick a look", &["wl-title"], 0.5));
-        head.append(&label(
-            "One click recolors the apps, terminal, editor, top bar and wallpaper, and this window with them. Apps already open, except the terminal, change when you reopen them.",
-            &["wl-lede"],
-            0.5,
-        ));
         let row = gtk::Box::builder().spacing(12).css_classes(["wl-switchrow"]).halign(gtk::Align::Center).build();
         row.append(&gtk::Image::builder().icon_name("weather-clear-night-symbolic").build());
         row.append(&gtk::Label::builder().label("Dark Style").css_classes(["wl-h"]).build());
@@ -475,6 +484,15 @@ impl Welcome {
         }
         row.append(&dark);
 
+        let theme_search = gtk::SearchEntry::builder()
+            .placeholder_text("Filter themes")
+            .width_request(240)
+            .valign(gtk::Align::Center)
+            .build();
+        let controls = gtk::Box::builder().spacing(12).halign(gtk::Align::Center).build();
+        controls.append(&row);
+        controls.append(&theme_search);
+
         let flow = gtk::FlowBox::builder()
             .selection_mode(gtk::SelectionMode::Single)
             .max_children_per_line(2)
@@ -491,8 +509,19 @@ impl Welcome {
                 s.on_pick(child);
             }
         });
+        let m = me.clone();
+        flow.set_filter_func(move |child| m.upgrade().is_none_or(|s| s.matches_card(child)));
+        let m = me.clone();
+        theme_search.connect_search_changed(move |_| {
+            if let Some(s) = m.upgrade() {
+                s.flow.invalidate_filter();
+            }
+        });
         let cards_v = RefCell::new(Vec::new());
         fill_cards(&flow, &cards_v);
+        let head = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).build();
+        head.append(&label("Pick a look", &["wl-title"], 0.5));
+        head.append(&label(&logic::themes_lede(cards_v.borrow().len()), &["wl-lede"], 0.5));
         // One source for "dark": libadwaita's. The cards and the re-read
         // gtk.css follow it, so they always match the window's own text.
         let m = me.clone();
@@ -510,7 +539,7 @@ impl Welcome {
             0.5,
         );
         let themes = page(
-            &[head.upcast_ref(), &spacer(6), row.upcast_ref(), &spacer(10), flow.upcast_ref(), &spacer(6), hint.upcast_ref()],
+            &[head.upcast_ref(), &spacer(6), controls.upcast_ref(), &spacer(10), flow.upcast_ref(), &spacer(6), hint.upcast_ref()],
             820,
             8,
         );
@@ -523,7 +552,7 @@ impl Welcome {
         let head = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).build();
         head.append(&label("Bring a coding agent", &["wl-title"], 0.5));
         head.append(&label(
-            "Pulsar installs no agent by default. Install sets up the agents toolbox and links Pulsar's guide and MCP tools.",
+            "Pulsar installs no agent by default. Install adds the agent to the agents toolbox and links Pulsar's guide and MCP tools.",
             &["wl-lede"],
             0.5,
         ));
@@ -534,6 +563,18 @@ impl Welcome {
             .build();
         // selectable: it can hold a line to copy into an agent's file
         let agent_status = label_b("", &["wl-note"], 0.5, true).visible(false).selectable(true).build();
+        let open_agents_btn = gtk::Button::builder()
+            .label("Open Agents")
+            .css_classes(["wl-pill"])
+            .halign(gtk::Align::Center)
+            .visible(false)
+            .build();
+        let m = me.clone();
+        open_agents_btn.connect_clicked(move |_| {
+            if let Some(s) = m.upgrade() {
+                s.open_agents();
+            }
+        });
         let facts = gtk::Box::builder().spacing(12).homogeneous(true).margin_top(6).build();
         facts.append(&fact(
             "digital.arclight.Pulsar.Agents-symbolic",
@@ -550,7 +591,17 @@ impl Welcome {
             "System changes",
             "AGENTS.md tells agents to ask first. <tt>sudo pulsar agent guard on</tt> makes system installs ask for your password.",
         ));
-        let agents = page(&[head.upcast_ref(), agent_list.upcast_ref(), agent_status.upcast_ref(), facts.upcast_ref()], 820, 8);
+        let agents = page(
+            &[
+                head.upcast_ref(),
+                agent_list.upcast_ref(),
+                agent_status.upcast_ref(),
+                open_agents_btn.upcast_ref(),
+                facts.upcast_ref(),
+            ],
+            820,
+            8,
+        );
 
         // ---- done
         let check = gtk::Image::builder().icon_name("object-select-symbolic").pixel_size(56).css_classes(["wl-fact-icon"]).build();
@@ -617,7 +668,7 @@ impl Welcome {
                 s.go(-1);
             }
         });
-        let next = gtk::Button::builder().label("Get Started").css_classes(["suggested-action", "wl-pill"]).build();
+        let next = gtk::Button::builder().label("Start tour").css_classes(["suggested-action", "wl-pill"]).build();
         let m = me.clone();
         next.connect_clicked(move |_| {
             if let Some(s) = m.upgrade() {
@@ -635,6 +686,10 @@ impl Welcome {
         key.connect_key_pressed(move |_, kv, _, _| {
             if kv == gdk::Key::Escape {
                 if let Some(s) = m.upgrade() {
+                    if s.index() == 1 && !s.theme_search.text().is_empty() {
+                        s.theme_search.set_text("");
+                        return glib::Propagation::Stop;
+                    }
                     s.win.close();
                 }
                 return glib::Propagation::Stop;
@@ -642,11 +697,14 @@ impl Welcome {
             glib::Propagation::Proceed
         });
         win.add_controller(key);
-        // Bubble phase: the theme grid keeps its own arrow keys while it has focus.
+        // Bubble phase: the theme grid and search entry keep their own arrow keys while focused.
         let arrows = gtk::EventControllerKey::new();
         let m = me.clone();
         arrows.connect_key_pressed(move |_, kv, _, _| {
             let Some(s) = m.upgrade() else { return glib::Propagation::Proceed };
+            if s.in_theme_search() {
+                return glib::Propagation::Proceed;
+            }
             if kv == gdk::Key::Right || kv == gdk::Key::Page_Down {
                 s.go(1);
                 return glib::Propagation::Stop;
@@ -678,8 +736,10 @@ impl Welcome {
         Welcome {
             win,
             first_login,
+            pending_page: Cell::new(start_page),
             busy: Cell::new(false),
             installing_agent: Cell::new(false),
+            has_installed_agent: Cell::new(false),
             live: RefCell::new(None),
             skip,
             carousel,
@@ -691,6 +751,7 @@ impl Welcome {
             rise,
             dark,
             iface,
+            theme_search,
             flow,
             cards: cards_v,
             picked: RefCell::new(None),
@@ -699,6 +760,7 @@ impl Welcome {
             apps_body,
             agent_list,
             agent_status,
+            open_agents_btn,
             just_added: RefCell::new(None),
         }
     }
@@ -848,6 +910,24 @@ impl Welcome {
         self.win.close();
     }
 
+    fn open_agents(&self) {
+        let p = here().join("pulsar-agents");
+        if let Err(e) = gio::Subprocess::newv(&[p.as_os_str()], gio::SubprocessFlags::NONE) {
+            pulsar_theme::sys::eprint(&format!("pulsar-welcome: could not open Agents: {}", e.message()));
+        }
+    }
+
+    fn in_theme_search(&self) -> bool {
+        gtk::prelude::GtkWindowExt::focus(&self.win).is_some_and(|f| f.is_ancestor(&self.theme_search))
+    }
+
+    fn matches_card(&self, child: &gtk::FlowBoxChild) -> bool {
+        let cards = self.cards.borrow();
+        let Some(card) = cards.iter().find(|c| &c.child == child) else { return true };
+        let th = &card.card.theme;
+        logic::matches_theme(&self.theme_search.text(), &th.name, &card.slug, &th.author)
+    }
+
     // ------------------------------------------------------- navigation ----
 
     fn index(&self) -> i64 {
@@ -861,13 +941,25 @@ impl Welcome {
         }
     }
 
+    fn jump_to(&self, idx: usize, animate: bool) {
+        if idx >= self.pages.len() {
+            return;
+        }
+        if self.win.is_mapped() {
+            self.carousel.scroll_to(&self.pages[idx], animate);
+            self.sync();
+        } else {
+            self.pending_page.set(Some(idx));
+        }
+    }
+
     fn sync(&self) {
         let i = self.index();
         let last = self.pages.len() as i64 - 1;
         self.back.set_opacity(if i == 0 { 0.0 } else { 1.0 });
         self.back.set_sensitive(i > 0);
         self.next.set_visible(i < last);
-        self.next.set_label(if i == 0 { "Get Started" } else { "Next" });
+        self.next.set_label(if i == 0 { "Start tour" } else { "Next" });
         self.skip.set_visible(i < last);
         if i == last {
             grab_focus_idle(&self.start);
@@ -875,6 +967,17 @@ impl Welcome {
     }
 
     fn mapped(self: &Rc<Self>) {
+        if let Some(idx) = self.pending_page.take() {
+            if idx < self.pages.len() {
+                let m = Rc::downgrade(self);
+                glib::idle_add_local_once(move || {
+                    if let Some(s) = m.upgrade() {
+                        s.carousel.scroll_to(&s.pages[idx], false);
+                        s.sync();
+                    }
+                });
+            }
+        }
         let m = Rc::downgrade(self);
         glib::timeout_add_local_once(std::time::Duration::from_millis(60), move || {
             if let Some(s) = m.upgrade() {
@@ -917,6 +1020,8 @@ impl Welcome {
                 self.agent_list.remove(&row);
             }
             *self.just_added.borrow_mut() = None;
+            self.has_installed_agent.set(false);
+            self.open_agents_btn.set_visible(false);
             self.agent_list.set_visible(false);
             self.status_markup(
                 "Run <tt>pulsar agent add &lt;name&gt;</tt> in a terminal, or <tt>pulsar agent list</tt> to see the choices.",
@@ -937,6 +1042,9 @@ impl Welcome {
             self.agent_list.remove(&row);
         }
         self.agent_list.set_visible(true);
+        self.has_installed_agent.set(rows.iter().any(|a| a.state == "installed"));
+        let any_ready = rows.iter().any(|a| a.state != "available");
+        self.open_agents_btn.set_visible(any_ready && here().join("pulsar-agents").is_file());
         for a in rows {
             let sub = logic::agent_subtitle(&a.vendor, default == Some(a.name.as_str()));
             let row = adw::ActionRow::builder().title(a.title.as_str()).subtitle(sub.as_str()).build();
@@ -952,7 +1060,7 @@ impl Welcome {
             } else {
                 // First run is where each vendor signs you in.
                 b = gtk::Button::builder()
-                    .label(if a.state == "installed" { "Sign In" } else { "Open" })
+                    .label(if a.state == "installed" { "Sign in" } else { "Open" })
                     .valign(gtk::Align::Center)
                     .css_classes(["flat"])
                     .tooltip_text(format!("Opens a terminal running {}", a.command))
@@ -979,7 +1087,7 @@ impl Welcome {
         btn.set_child(Some(&spin));
         self.installing_agent.set(true);
         self.agent_list.set_sensitive(false);
-        self.status(&format!("Installing {}. The first agent also sets up the agents toolbox.", a.title));
+        self.status(&logic::installing_status(&a.title, self.has_installed_agent.get()));
         let (m, m2, a2, title) = (Rc::downgrade(self), Rc::downgrade(self), a.clone(), a.title.clone());
         run_cmd_stream(
             &[logic::pulsar_cli(), "agent".into(), "add".into(), a.name.clone().into()],
@@ -1168,18 +1276,44 @@ fn fill_cards(flow: &gtk::FlowBox, cards: &RefCell<Vec<Card>>) {
 }
 
 /// The app: the notes' page when there are notes for --whats-new, else the
-/// tour; a second start shows the window already open.
-pub fn run(argv0: String, first: bool, news: Option<Notes>) -> i32 {
-    let app = adw::Application::builder().application_id("digital.arclight.Pulsar.Welcome").build();
-    app.connect_activate(move |a| {
-        let w: gtk::Window = match a.active_window() {
-            Some(w) => w,
-            None => match &news {
-                Some(n) => whats_new(a, n).upcast(),
-                None => Welcome::new(a, first).upcast(),
-            },
-        };
-        w.present();
+/// tour (optionally opened to `--page <slug>`); a second start raises the
+/// open window and turns to the page asked for.
+pub fn run(argv: Vec<String>, first: bool, initial_news: Option<Notes>) -> i32 {
+    let app = adw::Application::builder()
+        .application_id("digital.arclight.Pulsar.Welcome")
+        .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
+        .build();
+    let welcome_ref: Rc<RefCell<Option<Weak<Welcome>>>> = Rc::new(RefCell::new(None));
+    let news_ref: Rc<RefCell<Option<glib::WeakRef<adw::ApplicationWindow>>>> = Rc::new(RefCell::new(None));
+    app.connect_command_line(move |a, cl| {
+        let cl_args = cl.arguments();
+        let wants_news = cl_args.iter().skip(1).any(|x| x == "--whats-new");
+        let page = logic::parse_start_page(&cl_args);
+        if wants_news {
+            if let Some(w) = news_ref.borrow().as_ref().and_then(|r| r.upgrade()) {
+                w.present();
+                return glib::ExitCode::SUCCESS;
+            }
+            let notes = if !cl.is_remote() { initial_news.clone() } else { crate::whats_new::notes(None) };
+            if let Some(n) = notes {
+                let w = whats_new(a, &n, welcome_ref.clone());
+                *news_ref.borrow_mut() = Some(w.downgrade());
+                w.present();
+                return glib::ExitCode::SUCCESS;
+            }
+        }
+        if let Some(w) = welcome_ref.borrow().as_ref().and_then(|r| r.upgrade()) {
+            if let Some(idx) = page {
+                w.jump_to(idx, true);
+            }
+            w.win.present();
+            return glib::ExitCode::SUCCESS;
+        }
+        let is_first = !cl.is_remote() && first;
+        let w = Welcome::create(a, is_first, page);
+        *welcome_ref.borrow_mut() = Some(Rc::downgrade(&w));
+        w.win.present();
+        glib::ExitCode::SUCCESS
     });
-    i32::from(app.run_with_args(&[argv0]))
+    i32::from(app.run_with_args(&argv))
 }

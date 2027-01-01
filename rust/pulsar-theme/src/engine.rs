@@ -1266,7 +1266,7 @@ impl Target {
             Target::Shell => "GNOME Shell stylesheet via the pulsar-theme extension",
             Target::Btop => "btop theme + color_theme in btop.conf",
             Target::Flatpak => "let Flatpak apps read the host gtk.css (global user override)",
-            Target::Agents => "coding agents (Claude Code, Gemini CLI, opencode) use the terminal's colors",
+            Target::Agents => "coding agents (Claude Code, opencode) use the terminal's colors",
         }
     }
 

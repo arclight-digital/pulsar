@@ -38,6 +38,9 @@ pub const CSS: &str = r#"
     .in-callout { border: 1px solid var(--destructive-color); border-radius: 12px; padding: 14px 18px;
                   background: var(--card-bg-color); }
     .in-callout-title { font-weight: 800; font-size: 1.05em; color: var(--destructive-color); }
+    .in-warn-callout { border: 1px solid var(--warning-color); border-radius: 12px; padding: 14px 18px;
+                       background: var(--card-bg-color); }
+    .in-warn-callout-title { font-weight: 800; font-size: 1.05em; color: var(--warning-color); }
     /* The button that erases is filled red: the theme's tinted red read as
        switched off. Use --destructive-fg-color (never --view-bg-color, which
        is transparent under window glass) so the label stays contrast-verified
@@ -105,6 +108,27 @@ fn callout(title: &str, body: &str) -> gtk::Box {
     let text = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).hexpand(true).build();
     text.append(&label_with(title, &["in-callout-title"], 0.0).build());
     text.append(&label_with(body, &[], 0.0).build());
+    bx.append(&text);
+    bx
+}
+
+/// A warning panel with selectable text and an optional action button.
+fn warn_callout(title: &str, body: &str, action: Option<&gtk::Button>) -> gtk::Box {
+    let bx = gtk::Box::builder().spacing(14).css_classes(classes(&["in-warn-callout"])).build();
+    bx.append(
+        &gtk::Image::builder()
+            .icon_name("dialog-warning-symbolic")
+            .pixel_size(24)
+            .valign(gtk::Align::Start)
+            .css_classes(classes(&["in-warn"]))
+            .build(),
+    );
+    let text = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).hexpand(true).build();
+    text.append(&label_with(title, &["in-warn-callout-title"], 0.0).build());
+    text.append(&label_with(body, &[], 0.0).selectable(true).build());
+    if let Some(btn) = action {
+        text.append(btn);
+    }
     bx.append(&text);
     bx
 }
@@ -260,6 +284,7 @@ pub struct State {
     pub log_t0: Instant,
     pub guard: QuitGuard,
     pub encrypt_row: Option<adw::SwitchRow>,
+    pub input_settings: Option<gio::Settings>,
     pub layout: Option<String>,
     pub variant: Option<String>,
     pub keymap: Option<String>,
@@ -326,6 +351,7 @@ impl Installer {
                 log_t0: Instant::now(),
                 guard: QuitGuard::new(),
                 encrypt_row: None,
+                input_settings: None,
                 layout: None,
                 variant: None,
                 keymap: None,
@@ -374,7 +400,7 @@ impl Installer {
             return glib::Propagation::Proceed;
         }
         let d = adw::AlertDialog::builder().heading("Pulsar is still installing").body("Wait for it to finish.").build();
-        d.add_response("ok", "Keep Installing");
+        d.add_response("ok", "Keep installing");
         d.present(Some(&self.win));
         glib::Propagation::Stop
     }
@@ -393,7 +419,7 @@ impl Installer {
 
     fn welcome_page(self: &Rc<Self>) -> Result<adw::NavigationPage, Error> {
         let start = gtk::Button::builder()
-            .label("Choose a Disk")
+            .label("Choose a disk")
             .css_classes(classes(&["suggested-action", "in-big"]))
             .halign(gtk::Align::Center)
             .build();
@@ -404,13 +430,17 @@ impl Installer {
                 me.nav.push(&page);
             });
         }
+        let variant_note = self.st.borrow().payload.as_ref().and_then(payload_variant_note);
         let mut body: Vec<gtk::Widget> = vec![
             mark(160)?.upcast(),
             label("Install Pulsar", &["in-display"]).upcast(),
-            label("Nothing is written to a disk until you confirm on the last step.", &["in-lede"]).upcast(),
-            spacer(12),
-            start.clone().upcast(),
         ];
+        if let Some(note) = variant_note {
+            body.push(label(note, &["in-note"]).upcast());
+        }
+        body.push(label("Nothing is written to a disk until you confirm on the last step.", &["in-lede"]).upcast());
+        body.push(spacer(12));
+        body.push(start.clone().upcast());
         if self.st.borrow().payload.is_none() {
             start.set_sensitive(false);
             body.push(
@@ -464,24 +494,26 @@ impl Installer {
             r.connect_activated(move |_| me.pick_disk(d.clone()));
             listbox.append(&r);
         }
+        let empty_list = matches!(&found, Some(f) if f.is_empty());
         let none_usable = matches!(&found, Some(f) if !f.is_empty() && !f.iter().any(|d| options(d).any()));
-        if matches!(&found, Some(f) if f.is_empty()) || none_usable {
-            if matches!(&found, Some(f) if f.is_empty()) {
+        if empty_list || none_usable {
+            if empty_list {
                 listbox.append(&row("No disk found", None).build());
             }
             extra.push(
                 label(&format!("Connect a disk of at least {}, then press Refresh.", human(NEEDS_ERASE)), &["in-note"])
                     .upcast(),
             );
-            let again = gtk::Button::builder()
-                .label("Refresh")
-                .css_classes(classes(&["in-pill"]))
-                .halign(gtk::Align::Center)
-                .build();
-            let me = self.clone();
-            again.connect_clicked(move |_| me.start_over());
-            extra.push(again.upcast());
         }
+        let again = gtk::Button::builder()
+            .label("Refresh")
+            .css_classes(classes(if empty_list || none_usable { &["in-pill"] } else { &["flat", "in-pill"] }))
+            .tooltip_text("Scan for newly connected disks")
+            .halign(gtk::Align::Center)
+            .build();
+        let me = self.clone();
+        again.connect_clicked(move |_| me.start_over());
+        extra.push(again.upcast());
         let mut body: Vec<gtk::Widget> = vec![label("Choose a disk for Pulsar", &["in-title"]).upcast(), listbox.upcast()];
         body.extend(extra);
         nav_page("Disk", "disk", &column(&body), Some(&back_button(&self.nav)), None, true)
@@ -688,17 +720,80 @@ impl Installer {
         // use the same layout (rd.vconsole.keymap), and the page says which
         let srcs = input_sources();
         let (layout, variant) = current_layout(&srcs);
+        let keymap = console_keymap(&layout, &variant, Path::new(KBD_MAP))?;
         {
             let mut st = self.st.borrow_mut();
             st.layout = Some(layout.clone());
             st.variant = Some(variant.clone());
+            st.keymap = Some(keymap);
         }
-        let keymap = console_keymap(&layout, &variant, Path::new(KBD_MAP))?;
-        self.st.borrow_mut().keymap = Some(keymap);
         let kbd = label(
             &format!("Keyboard layout: {}", layout_name(&layout, &variant, Path::new(XKB_RULES))),
             &["in-note"],
         );
+        let kbd_btn = gtk::Button::builder()
+            .label("Change")
+            .css_classes(classes(&["flat"]))
+            .tooltip_text("Open Keyboard settings")
+            .valign(gtk::Align::Center)
+            .build();
+        kbd_btn.connect_clicked(|_| {
+            if let Err(e) = sys::start_command(&["gnome-control-center", "keyboard"]) {
+                report(&e);
+            }
+        });
+        let kbd_row = gtk::Box::builder().spacing(8).halign(gtk::Align::Center).build();
+        kbd_row.append(&kbd);
+        kbd_row.append(&kbd_btn);
+
+        let refresh_kbd: Rc<dyn Fn()> = {
+            let me = self.clone();
+            let kbd = kbd.clone();
+            Rc::new(move || {
+                let srcs = input_sources();
+                let (layout, variant) = current_layout(&srcs);
+                match console_keymap(&layout, &variant, Path::new(KBD_MAP)) {
+                    Ok(keymap) => {
+                        let mut st = me.st.borrow_mut();
+                        st.layout = Some(layout.clone());
+                        st.variant = Some(variant.clone());
+                        st.keymap = Some(keymap);
+                        kbd.set_label(&format!(
+                            "Keyboard layout: {}",
+                            layout_name(&layout, &variant, Path::new(XKB_RULES))
+                        ));
+                    }
+                    Err(e) => report(&e),
+                }
+            })
+        };
+        if let Some(src) = input_sources_settings() {
+            let r1 = refresh_kbd.clone();
+            let kr1 = kbd_row.downgrade();
+            src.connect_changed(Some("mru-sources"), move |_, _| {
+                if kr1.upgrade().is_some_and(|w| w.is_mapped()) {
+                    r1();
+                }
+            });
+            let r2 = refresh_kbd.clone();
+            let kr2 = kbd_row.downgrade();
+            src.connect_changed(Some("sources"), move |_, _| {
+                if kr2.upgrade().is_some_and(|w| w.is_mapped()) {
+                    r2();
+                }
+            });
+            self.st.borrow_mut().input_settings = Some(src);
+        }
+        {
+            let r = refresh_kbd.clone();
+            let kr = kbd_row.downgrade();
+            self.win.connect_is_active_notify(move |w| {
+                if w.is_active() && kr.upgrade().is_some_and(|r| r.is_mapped()) {
+                    r();
+                }
+            });
+        }
+
         let nxt = gtk::Button::builder()
             .label("Next")
             .css_classes(classes(&["suggested-action", "in-pill"]))
@@ -711,8 +806,8 @@ impl Installer {
 
         let check: Rc<dyn Fn()> = {
             let me = self.clone();
-            let (switch, a, b, title, lede, group, hint, kbd, nxt) =
-                (switch.clone(), a.clone(), b.clone(), title.clone(), lede.clone(), group.clone(), hint.clone(), kbd.clone(), nxt.clone());
+            let (switch, a, b, title, lede, group, hint, kbd_row, nxt) =
+                (switch.clone(), a.clone(), b.clone(), title.clone(), lede.clone(), group.clone(), hint.clone(), kbd_row.clone(), nxt.clone());
             Rc::new(move || {
                 let encrypt = switch.is_active();
                 me.st.borrow_mut().encrypt = encrypt;
@@ -720,7 +815,7 @@ impl Installer {
                 lede.set_label(passphrase_heading(encrypt).1);
                 group.set_visible(encrypt);
                 hint.set_visible(encrypt);
-                kbd.set_visible(encrypt);
+                kbd_row.set_visible(encrypt);
                 let (ta, tb) = (a.text().to_string(), b.text().to_string());
                 nxt.set_sensitive(!encrypt || passphrase_problem(&ta, &tb).is_none());
                 hint.set_label(passphrase_hint(&ta, &tb));
@@ -774,13 +869,14 @@ impl Installer {
                 choice.upcast(),
                 group.upcast(),
                 hint.upcast(),
-                kbd.upcast(),
+                kbd_row.upcast(),
             ]),
             Some(&back_button(&self.nav)),
             Some(&nxt),
             true,
         );
         page.connect_shown(move |_| {
+            refresh_kbd();
             a.grab_focus();
         });
         Ok(page)
@@ -834,25 +930,27 @@ impl Installer {
             .into_iter()
             .flatten()
             .find(|p| p.get("type").and_then(Value::as_str).is_some_and(|t| t.starts_with("root")));
-        let (mode, encrypt) = {
+        let (mode, encrypt, image) = {
             let st = self.st.borrow();
-            (st.mode.clone().unwrap_or_default(), st.encrypt)
+            (st.mode.clone().unwrap_or_default(), st.encrypt, st.payload.as_ref().map(payload_summary))
         };
         let destroys = install_destroys(&mode, &d);
         let space = match root.and_then(|r| r.get("raw_size")).and_then(Value::as_u64) {
             Some(n) => human(i128::from(n)),
             None => "Unknown".into(),
         };
-        let mut rows: Vec<(&str, String)> = vec![
-            ("Disk", format!("{}\n{} · {}", d.name, identity(&d), d.path)),
-            ("Space for Pulsar", space),
-            ("Encryption", encryption_summary(encrypt)),
-        ];
+        let mut rows: Vec<(&str, String)> = Vec::new();
+        if let Some(img) = image {
+            rows.push(("Image", img));
+        }
+        rows.push(("Disk", format!("{}\n{} · {}", d.name, identity(&d), d.path)));
         // an erase says so first, in red, above everything else; an
         // install that deletes nothing says what it does in the list
         if let Some(happens) = what_happens(&mode, &d, boot.unwrap_or(&Value::Null)) {
-            rows.insert(1, ("What happens", happens));
+            rows.push(("What happens", happens));
         }
+        rows.push(("Space for Pulsar", space));
+        rows.push(("Encryption", encryption_summary(encrypt)));
         let listbox = gtk::ListBox::builder()
             .css_classes(classes(&["boxed-list"]))
             .selection_mode(gtk::SelectionMode::None)
@@ -1097,7 +1195,7 @@ impl Installer {
 
     pub fn done_page(self: &Rc<Self>, _secs: i64, done: &Event) -> Result<adw::NavigationPage, Error> {
         let restart = gtk::Button::builder()
-            .label("Restart Now")
+            .label("Restart now")
             .css_classes(classes(&["suggested-action", "in-big"]))
             .halign(gtk::Align::Center)
             .build();
@@ -1122,7 +1220,22 @@ impl Installer {
         }
         let (sb_on, mok_ok) = secure_boot_mok_state(variant.as_deref());
         if let Some(note) = nvidia_mok_note(variant.as_deref(), sb_on, mok_ok) {
-            body.push(label(note, &["in-note", "in-warn"]).upcast());
+            let enroll = if Path::new(MOK_ENROLL_HELPER).is_file() {
+                let btn = gtk::Button::builder()
+                    .label("Enroll key in terminal")
+                    .css_classes(classes(&["in-pill"]))
+                    .halign(gtk::Align::Start)
+                    .build();
+                btn.connect_clicked(|_| {
+                    if let Err(e) = sys::start_command(&mok_enroll_argv()) {
+                        report(&e);
+                    }
+                });
+                Some(btn)
+            } else {
+                None
+            };
+            body.push(warn_callout("Secure Boot key not enrolled", note, enroll.as_ref()).upcast());
         }
         body.extend(extra);
         body.push(spacer(8));
@@ -1151,7 +1264,7 @@ impl Installer {
         );
         let details = gtk::Expander::builder().label("Details").halign(gtk::Align::Center).child(&more).build();
         let again = gtk::Button::builder()
-            .label("Start Over")
+            .label("Start over")
             .css_classes(classes(&["suggested-action", "in-pill"]))
             .halign(gtk::Align::Center)
             .build();
@@ -1311,17 +1424,23 @@ fn secure_boot_mok_state(variant: Option<&str>) -> (bool, bool) {
     (true, !not_enrolled)
 }
 
+/// GSettings for GNOME's input sources when its schema is installed.
+fn input_sources_settings() -> Option<gio::Settings> {
+    let id = "org.gnome.desktop.input-sources";
+    let schema = gio::SettingsSchemaSource::default().and_then(|s| s.lookup(id, true))?;
+    if schema.has_key("mru-sources") && schema.has_key("sources") {
+        Some(gio::Settings::new(id))
+    } else {
+        None
+    }
+}
+
 /// GNOME's input sources, most recent first, else as listed: [] without
 /// the schema (or with it but without a key it should have).
 fn input_sources() -> Vec<(String, String)> {
-    let id = "org.gnome.desktop.input-sources";
-    let schema = gio::SettingsSchemaSource::default().and_then(|s| s.lookup(id, true));
-    let schema = match schema {
-        Some(s) if s.has_key("mru-sources") && s.has_key("sources") => s,
-        _ => return vec![],
+    let Some(src) = input_sources_settings() else {
+        return vec![];
     };
-    let _ = schema;
-    let src = gio::Settings::new(id);
     let read = |k: &str| src.value(k).get::<Vec<(String, String)>>().unwrap_or_default();
     let mru = read("mru-sources");
     if mru.is_empty() {

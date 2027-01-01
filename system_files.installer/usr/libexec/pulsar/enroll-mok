@@ -1,0 +1,5 @@
+#!/bin/sh
+# Enrolls Pulsar's NVIDIA Secure Boot module signing key from the live ISO.
+# Bound to its own polkit action so the live session never needs blanket sudo.
+set -eu
+exec /usr/bin/mokutil --import /etc/pki/pulsar/MOK.der

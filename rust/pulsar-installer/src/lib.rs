@@ -1135,11 +1135,47 @@ pub fn apps_done_note(done: &Event) -> Option<&'static str> {
     }
 }
 
+/// Human-readable variant label for the Welcome page, when `variant` is known.
+pub fn payload_variant_note(payload: &Payload) -> Option<&'static str> {
+    match payload.variant.as_deref() {
+        Some("nvidia") => Some("NVIDIA image"),
+        Some("vanilla") => Some("Vanilla image"),
+        _ => None,
+    }
+}
+
+/// Summary line for the Ready page's Image row.
+pub fn payload_summary(payload: &Payload) -> String {
+    match payload_variant_note(payload) {
+        Some(v) => format!("{v} · {}", payload.target),
+        None => payload.target.clone(),
+    }
+}
+
+/// Fixed-path polkit helper shipped in the live ISO to run `mokutil --import`
+/// on Pulsar's signing key without granting the live session blanket sudo.
+pub const MOK_ENROLL_HELPER: &str = "/usr/libexec/pulsar/enroll-mok";
+
+/// Terminal command that enrolls Pulsar's NVIDIA MOK interactively and waits
+/// before closing so the user can read mokutil's output.
+pub fn mok_enroll_argv() -> [&'static str; 8] {
+    [
+        "ptyxis",
+        "-s",
+        "--new-window",
+        "--",
+        "sh",
+        "-c",
+        "pkexec /usr/libexec/pulsar/enroll-mok; echo; printf 'Press Enter to close...'; read _",
+        "sh",
+    ]
+}
+
 /// Warning on the done page when installing the NVIDIA variant with Secure
 /// Boot enabled and Pulsar's module signing key not enrolled yet.
 pub fn nvidia_mok_note(variant: Option<&str>, secure_boot_on: bool, mok_enrolled: bool) -> Option<&'static str> {
     if variant == Some("nvidia") && secure_boot_on && !mok_enrolled {
-        Some("Secure Boot is on and Pulsar's NVIDIA module key isn't enrolled yet. On a desktop with only an NVIDIA GPU, run sudo mokutil --import /etc/pki/pulsar/MOK.der before restarting so the display driver can load.")
+        Some("Secure Boot is on and Pulsar's NVIDIA module key isn't enrolled yet. Enroll the key before restarting so the NVIDIA driver loads on first boot, or run sudo mokutil --import /etc/pki/pulsar/MOK.der after starting Pulsar.")
     } else {
         None
     }

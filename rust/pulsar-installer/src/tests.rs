@@ -963,6 +963,19 @@ fn apps_stage_progress_done_notes_and_nvidia_mok_warning() {
     assert_eq!(nvidia_mok_note(Some("nvidia"), true, true), None);
     assert_eq!(nvidia_mok_note(Some("vanilla"), true, false), None);
     assert_eq!(state(r#"[{"stage": "disk"}, {"stage": "apps"}]"#), Known::of("left", Some("fallback")));
+
+    let nv = parse_payload(r#"{"source": "s", "target": "ghcr.io/arclight-digital/pulsar-nvidia:latest", "variant": "nvidia"}"#).unwrap();
+    let van = parse_payload(r#"{"source": "s", "target": "ghcr.io/arclight-digital/pulsar:latest", "variant": "vanilla"}"#).unwrap();
+    let bare = parse_payload(r#"{"source": "s", "target": "ghcr.io/arclight-digital/pulsar:latest"}"#).unwrap();
+    assert_eq!(payload_variant_note(&nv), Some("NVIDIA image"));
+    assert_eq!(payload_variant_note(&van), Some("Vanilla image"));
+    assert_eq!(payload_variant_note(&bare), None);
+    assert_eq!(payload_summary(&nv), "NVIDIA image · ghcr.io/arclight-digital/pulsar-nvidia:latest");
+    assert_eq!(payload_summary(&van), "Vanilla image · ghcr.io/arclight-digital/pulsar:latest");
+    assert_eq!(payload_summary(&bare), "ghcr.io/arclight-digital/pulsar:latest");
+    let mok = mok_enroll_argv();
+    assert_eq!(mok[0], "ptyxis");
+    assert!(mok.iter().any(|a| a.contains(MOK_ENROLL_HELPER)), "{mok:?}");
 }
 
 #[test]

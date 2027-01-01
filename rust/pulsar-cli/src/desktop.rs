@@ -7,10 +7,10 @@ use std::ffi::{OsStr, OsString};
 const THEME_USAGE: &str = "usage: pulsar theme <command>
 
   list                      the themes, with swatches; * marks the current one
-  set <theme>               recolor the desktop: accent, light/dark, GTK4 and
-                            GTK3 apps, Ptyxis, btop, Text Editor, the top bar
+  set <theme>               recolor the desktop: accent, light/dark, GTK 4 and
+                            GTK 3 apps, Ptyxis, btop, Text Editor, the top bar
                             and quick settings, the wallpaper, and coding
-                            agents (Claude Code, Gemini CLI, opencode)
+                            agents (Claude Code, opencode)
     --variant dark|light    pin one variant (default: follow Dark Style)
     --restart | --no-restart
                             open GTK apps keep the old colors until they

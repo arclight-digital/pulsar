@@ -485,7 +485,7 @@ impl Win {
         if self.welcome_app.exists() {
             let setup = adw::ActionRow::builder()
                 .title("Install coding agents")
-                .subtitle("Add Claude Code, Codex, Antigravity, or opencode in Welcome to Pulsar")
+                .subtitle("Add Claude Code, Codex CLI, Antigravity CLI, or opencode in Welcome to Pulsar")
                 .activatable(true)
                 .build();
             setup.add_suffix(&gtk::Image::builder().icon_name("go-next-symbolic").build());
@@ -498,7 +498,7 @@ impl Win {
     }
 
     fn open_welcome_app(&self) {
-        if let Err(e) = spawn(&[self.welcome_app.clone().into_os_string()]) {
+        if let Err(e) = spawn(&[self.welcome_app.clone().into_os_string(), "--page".into(), "agents".into()]) {
             self.alert("Could not open Welcome to Pulsar", e.message());
         }
     }

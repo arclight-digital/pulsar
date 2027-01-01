@@ -77,5 +77,6 @@ pub fn main() -> i32 {
             }
         }
     }
-    ui::run(argv[0].to_string_lossy().into_owned(), first, news)
+    let argv_s: Vec<String> = argv.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+    ui::run(argv_s, first, news)
 }

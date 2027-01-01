@@ -3,7 +3,8 @@
 
 use pulsar_welcome::logic::{
     added_status, agent_install_line, agent_rows, agent_subtitle, apps_banner_text, apps_status_from, home,
-    offline_install_hint, resolve_scheme, shortcut_bound_in, shortcuts_summary_from, AppsStatus,
+    installing_status, matches_theme, offline_install_hint, page_index, parse_start_page, resolve_scheme,
+    shortcut_bound_in, shortcuts_summary_from, themes_lede, AppsStatus,
 };
 
 #[test]
@@ -67,10 +68,10 @@ fn after_install_the_agents_page_says_when_the_agent_didnt_get_the_guide_and_the
                          "line": "Read {guide} before changing anything outside the project."}}}}]"#
     );
     let lines: Vec<String> = with_home("/h", || agent_rows(&listed).iter().map(|r| added_status(r).unwrap().replace('\n', "|")).collect());
-    assert_eq!(lines[0], "Claude Code is ready. Sign in once, then run <tt>claude</tt> from any terminal.");
+    assert_eq!(lines[0], "Claude Code is ready. Sign in once, then run <tt>claude</tt> from any terminal or the Agents app.");
     assert_eq!(
         lines[1],
-        format!("Codex CLI is ready. Sign in once, then run <tt>codex</tt> from any terminal.|It doesn't have Pulsar's guide for agents. Add this line to <tt>~/.codex/AGENTS.md</tt> to give it the guide:|<tt>Read {guide} before changing anything outside the project.</tt>")
+        format!("Codex CLI is ready. Sign in once, then run <tt>codex</tt> from any terminal or the Agents app.|It doesn't have Pulsar's guide for agents. Add this line to <tt>~/.codex/AGENTS.md</tt> to give it the guide:|<tt>Read {guide} before changing anything outside the project.</tt>")
     );
 }
 
@@ -82,14 +83,14 @@ fn added_status_names_the_fix_for_an_unlinked_or_missing_guide_and_escapes_marku
     let got: Vec<String> = with_home("/h", || agent_rows(listed).iter().map(|r| added_status(r).unwrap()).collect());
     assert_eq!(
         got[0],
-        "A &amp; B is ready. Sign in once, then run <tt>run &lt;x&gt;</tt> from any terminal.\nIt doesn't have Pulsar's guide for agents. Run <tt>pulsar agent add a&amp;b</tt> again to link it."
+        "A &amp; B is ready. Sign in once, then run <tt>run &lt;x&gt;</tt> from any terminal or the Agents app.\nIt doesn't have Pulsar's guide for agents. Run <tt>pulsar agent add a&amp;b</tt> again to link it."
     );
     assert_eq!(
         got[1],
-        "M is ready. Sign in once, then run <tt>m</tt> from any terminal.\nThis image has no guide for agents yet. After the next update, run <tt>pulsar agent add m</tt> again to link it."
+        "M is ready. Sign in once, then run <tt>m</tt> from any terminal or the Agents app.\nThis image has no guide for agents yet. After the next update, run <tt>pulsar agent add m</tt> again to link it."
     );
     // add-line with no line to give: only the ready line
-    assert_eq!(got[2], "O is ready. Sign in once, then run <tt>o</tt> from any terminal.");
+    assert_eq!(got[2], "O is ready. Sign in once, then run <tt>o</tt> from any terminal or the Agents app.");
     // a file outside home keeps its path; a home that is a prefix of another folder is not home
     let other = r#"[{"name": "c", "command": "c", "description": "C", "guide": {"state": "add-line", "file": "/hx/f", "line": "L"}}]"#;
     let s = with_home("/h", || added_status(&agent_rows(other)[0]).unwrap());
@@ -183,10 +184,29 @@ fn apps_status_shortcuts_and_agent_helpers() {
     assert_eq!(agent_subtitle("", true), "default");
     assert_eq!(agent_subtitle("", false), "");
 
+    assert!(agent_install_line("using toolbox agents", "Claude Code").unwrap().contains("existing agents toolbox"));
     assert!(agent_install_line("creating toolbox agents", "Claude Code").unwrap().contains("agents toolbox"));
     assert!(agent_install_line("installing npm inside agents", "Claude Code").unwrap().contains("Node.js"));
+    assert!(agent_install_line("wrote /home/u/.local/bin/agy", "Antigravity CLI").unwrap().contains("PATH"));
+    assert!(agent_install_line("linked skills into /home/u/.claude/skills: pulsar-theme", "Claude Code").unwrap().contains("skills"));
+    assert!(installing_status("Antigravity CLI", false).contains("first install"));
+    assert!(!installing_status("Antigravity CLI", true).contains("first install"));
     assert!(offline_install_hint("curl: (6) Could not resolve host: dl.flathub.org").is_some());
     assert!(offline_install_hint("checksum mismatch").is_none());
+
+    assert_eq!(page_index("agents"), Some(4));
+    assert_eq!(page_index("THEMES"), Some(1));
+    assert_eq!(page_index("unknown"), None);
+    let args = |xs: &[&str]| xs.iter().map(std::ffi::OsString::from).collect::<Vec<_>>();
+    assert_eq!(parse_start_page(&args(&["pulsar-welcome", "--page", "agents"])), Some(4));
+    assert_eq!(parse_start_page(&args(&["pulsar-welcome", "--page=games"])), Some(3));
+    assert_eq!(parse_start_page(&args(&["pulsar-welcome", "--first-login"])), None);
+    assert!(themes_lede(24).starts_with("24 themes recolor"));
+    assert!(themes_lede(0).starts_with("One click recolors"));
+    assert!(matches_theme("", "Pulsar", "pulsar", "Arclight"));
+    assert!(matches_theme("drac", "Dracula", "dracula", "Zeno"));
+    assert!(matches_theme("arclight", "Pulsar", "pulsar", "Arclight Digital"));
+    assert!(!matches_theme("nord", "Dracula", "dracula", "Zeno"));
 
     let sc = shortcuts_summary_from(true, Some("pulsar-menu\tbound to <Super>slash\npulsar-screen-text\tbound to <Super>Print\n"));
     assert_eq!(sc[0].0, "Super+/");

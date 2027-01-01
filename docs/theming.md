@@ -80,14 +80,14 @@ Every change stays in the user's config and replaces files atomically via
 - **Shell**: two stylesheets in `~/.local/state/pulsar-theme/shell/`, layered
   over the stock Shell theme by the extension and swapped on Dark Style.
 - **terminal coding agents**, where set up: Claude Code
-  (`~/.claude/settings.json` `theme`), Gemini CLI (`~/.gemini/settings.json`
-  `ui.theme`, only where that file exists), and opencode (opencode 2's
+  (`~/.claude/settings.json` `theme`) and opencode (opencode 2's
   `~/.config/opencode/cli.json` `theme.name`, or 1.x's `tui.json` `theme`)
-  draw with the terminal's 16 colors. Antigravity CLI does by default.
-  Light themes give Claude Code and Gemini CLI their own light theme instead
-  (their ANSI light modes use color 7, nearly the background). These update on
-  a Dark Style flip, and revert removes only that key. `--without agents`
-  skips them.
+  draw with the terminal's 16 colors. Antigravity CLI and Codex CLI do by
+  default; existing Gemini CLI configs (`~/.gemini/settings.json` `ui.theme`)
+  are updated only where that file already exists. Light themes give Claude
+  Code and Gemini CLI their own light theme instead (their ANSI light modes use
+  color 7, nearly the background). These update on a Dark Style flip, and
+  revert removes only that key. `--without agents` skips them.
 - **Flatpak override**: a read-only grant on `~/.config/gtk-4.0` and
   `~/.config/gtk-3.0` so Flatpak apps read the same `gtk.css`.
   `--without flatpak` turns it off until `--with flatpak`. Revert removes
